@@ -1,0 +1,238 @@
+{
+  "enabled": true,
+  "console_log_enabled": true,
+  "mode": "nether_reload",
+  "update_check_enabled": false,
+  "diagnostic_log_enabled": false,
+  "optional_combat_patches": {
+    "buff_bug_fix": false,
+    "revive_start_buff_restore": false
+  },
+  "match_mode": "any",
+  "restart_delay_sec": 30,
+  "skip_cached_after_reload": true,
+  "reload_delay_sec": 8,
+  "nether_return_delay_sec": 2,
+  "post_reload_grace_sec": 2,
+  "error_slow_click_sec": 10,
+  "error_slow_window_sec": 30,
+  "weapon_content_type": 31,
+  "min_weapon_rarity": 3,
+  "require_rare_equip": true,
+  "rare_equip_min_rarity": 4,
+  "exploration_min_rarity": 4,
+  "exploration_reroll_mode": "defeat",
+  "exploration_defeat_delay_sec": 3,
+  "exploration_defeat_resume_delay_sec": 10,
+  "exploration_defeat_ready_settle_sec": 4,
+  "exploration_retry_settle_sec": 2,
+  "exploration_forge_full_clear": true,
+  "disaster_reroll_mode": "retreat",
+  "disaster_retreat_delay_sec": 8,
+  "disaster_desired_drops": [
+    {
+      "content_type": 90,
+      "content_id": 37010440,
+      "comment": "饥饿的纪念碑 rarity-4 (37010440)"
+    },
+    {
+      "content_type": 90,
+      "content_id": 37010540,
+      "comment": "饥饿的纪念碑 rarity-5 Lv75 (37010540)"
+    },
+    {
+      "content_type": 90,
+      "content_id": 38010440,
+      "comment": "冰河纪念碑 rarity-4 (38010440)"
+    },
+    {
+      "content_type": 90,
+      "content_id": 38010540,
+      "comment": "冰河纪念碑 rarity-5 Lv75 (38010540)"
+    },
+    {
+      "content_type": 90,
+      "content_id": 39010440,
+      "comment": "天使纪念碑 rarity-4 (39010440)"
+    },
+    {
+      "content_type": 90,
+      "content_id": 39010540,
+      "comment": "天使纪念碑 rarity-5 Lv75 (39010540)"
+    },
+    {
+      "content_type": 90,
+      "content_id": 40010440,
+      "comment": "炼狱纪念碑 rarity-4 (40010440)"
+    },
+    {
+      "content_type": 90,
+      "content_id": 40010540,
+      "comment": "炼狱纪念碑 rarity-5 Lv75 (40010540)"
+    }
+  ],
+  "chapter_disaster_quest_ids": [
+    7106,
+    7206
+  ],
+  "chapter_disaster_pass_content_ids": [
+    40010340,
+    40010440,
+    40010540
+  ],
+  "event_disaster_quest_ids": [
+    103
+  ],
+  "event_disaster_desired_drops": [
+    {
+      "content_type": 90,
+      "content_id": 38020440,
+      "min_count": 2,
+      "comment": "冰河护符 (38020440) ×2 — 凶化灾厄 -冰河- 难度3 (qid=103)"
+    }
+  ],
+  "nether_route_overlay": true,
+  "nether_route_console": true,
+  "nether_strong_floor_types": [
+    3
+  ],
+  "nether_secondary_floor_types": [
+    1
+  ],
+  "nether_reroll_only_floor_types": [
+    3,
+    2
+  ],
+  "nether_gold_min_rarity": 3,
+  "nether_red_min_rarity": 4,
+  "nether_min_reroll_floor": 0,
+  "nether_autopath_enabled": true,
+  "nether_autopath_settle_sec": 2,
+  "nether_checkpoint_override_floor": 10,
+  "nether_autobuff_mode": "on",
+  "nether_safe_code_cap": 5,
+  "nether_buff_purple_first_until_erosion": 50,
+  "nether_auto_next": true,
+  "force_chain_allow_names": [
+    "情熱のマナクリスタル",
+    "衝撃のマナクリスタル"
+  ],
+  "nether_rules": [
+    {
+      "comment": "100-150 普通深渊 强敌/BOSS：只刷火铳(銃) Rank5 金袋或红袋（含100F首领210225/210235与101-150F侵蚀210325/210335）",
+      "floor_min": 100,
+      "floor_max": 150,
+      "floor_types": [
+        3,
+        2
+      ],
+      "pass_gold_count": 0,
+      "pass_red_count": 0,
+      "pass_content_ids": [],
+      "reroll_attempt_cap": 0,
+      "equip_content_type": 31,
+      "pass_requirements": [
+        {
+          "comment": "SSR金袋 / LE红袋 火铳(銃) Rank5 任一 >= 1",
+          "content_ids": [
+            210225,
+            210235,
+            210325,
+            210335
+          ],
+          "require_any_of": [],
+          "min_total": 1
+        }
+      ]
+    }
+  ],
+  "nether2": {
+    "enabled_default": true,
+    "min_reroll_floor": 0,
+    "reroll_only_floor_types": [
+      3,
+      2
+    ],
+    "gold_min_rarity": 3,
+    "red_min_rarity": 4,
+    "autopath_enabled": true,
+    "strong_floor_types": [
+      3
+    ],
+    "secondary_floor_types": [
+      1,
+      4
+    ],
+    "autobuff_mode": "on",
+    "safe_code_cap": 5,
+    "buff_purple_first_until_erosion": 50,
+    "buff_allow_code_140024": false,
+    "buff_block_code_ids": [],
+    "checkpoint_override_floor": 10,
+    "rules": [
+      {
+        "comment": "1-30 深渊-禁踏领域 强敌/BOSS：只刷火铳(銃) Rank6 金袋或红袋",
+        "floor_min": 1,
+        "floor_max": 30,
+        "floor_types": [
+          3,
+          2
+        ],
+        "pass_gold_count": 0,
+        "pass_red_count": 0,
+        "pass_content_ids": [],
+        "reroll_attempt_cap": 0,
+        "equip_content_type": 31,
+        "pass_requirements": [
+          {
+            "comment": "SSR金袋(210425) 或 LE红袋(210435) 火铳(銃) Rank6 >= 1",
+            "content_ids": [
+              210425,
+              210435
+            ],
+            "require_any_of": [],
+            "min_total": 1,
+            "count_amount": true
+          }
+        ]
+      }
+    ]
+  },
+  "auto_play": true,
+  "auto_click_delay_sec": 1.5,
+  "idle_center_click_sec": 2.5,
+  "center_click_y_frac": 0.42,
+  "quest_drop_targets": [
+    {
+      "quest_id": 6203,
+      "quest_type": 3,
+      "comment": "VH6-3 天上的箱庭的调查 (章节周回 area 623) — 只刷 圣者斗篷 传说",
+      "desired_drops": [
+        {
+          "content_type": 80,
+          "content_id": 22010430,
+          "min_count": 1,
+          "comment": "圣者斗篷 传说 (出现等级4, 稀有度3) = 22010430"
+        }
+      ]
+    }
+  ],
+  "desired_drops": [
+    {
+      "content_type": 31,
+      "min_rarity_level": 4,
+      "min_count": 1,
+      "comment": "≥1 件装备稀有度≥4 (红装 / 0.2% 袋)"
+    },
+    {
+      "content_type": 31,
+      "min_rarity_level": 3,
+      "min_count": 2,
+      "comment": "≥2 件装备稀有度≥3 (金装)"
+    }
+  ],
+  "disconnect": {
+    "delay_before_block_ms": 0,
+    "block_duration_ms": 5000
+  }
+}

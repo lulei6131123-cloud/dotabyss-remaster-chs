@@ -1,0 +1,19 @@
+# Build outputs and local caches
+[Bb]in/
+[Oo]bj/
+*.user
+*.suo
+*.p[d]b
+*.bak*
+*.tmp
+*.log
+*.7z
+*.zip
+
+# Internal notes and diagnostic logs
+说明.[m]d
+说明.[t]xt
+MOD故障诊断日志.txt
+
+# Local SDK overrides
+Directory.Build.props.user
