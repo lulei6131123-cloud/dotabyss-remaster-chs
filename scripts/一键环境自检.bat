@@ -56,7 +56,7 @@ function Test-DictKey($dict, [string]$key) {
 }
 
 Write-Host '============================================================' -ForegroundColor Cyan
-Write-Host '  DotAbyss 1.6.7 - MOD 部署环境一键自检工具（只读安全检查）' -ForegroundColor Cyan
+Write-Host '  DotAbyss 1.6.8 - MOD 部署环境一键自检工具（只读安全检查）' -ForegroundColor Cyan
 Write-Host '============================================================' -ForegroundColor Cyan
 Write-Host ("检测目录: {0}" -f $gameRoot)
 Write-Host ''

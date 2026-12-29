@@ -1130,12 +1130,17 @@ public static class DropAnalyzer
 		return false;
 	}
 
-	public static bool EvaluateNetherDecision(RerollConfig config, int battleNetherId, int level, int floorType, List<DropInfo> drops, int rerollAttempt = 1)
+	public static bool EvaluateNetherDecision(RerollConfig config, int battleNetherId, int level, int floorType, List<DropInfo> drops, int rerollAttempt = 1, int difficultyLevel = 0)
 	{
-		return EvaluateNetherDecision(config, battleNetherId, level, floorType, drops, rerollAttempt, out _, out _);
+		return EvaluateNetherDecision(config, battleNetherId, level, floorType, drops, rerollAttempt, difficultyLevel, out _, out _);
 	}
 
 	public static bool EvaluateNetherDecision(RerollConfig config, int battleNetherId, int level, int floorType, List<DropInfo> drops, int rerollAttempt, out string reason, out bool needsLegacyFallback)
+	{
+		return EvaluateNetherDecision(config, battleNetherId, level, floorType, drops, rerollAttempt, 0, out reason, out needsLegacyFallback);
+	}
+
+	public static bool EvaluateNetherDecision(RerollConfig config, int battleNetherId, int level, int floorType, List<DropInfo> drops, int rerollAttempt, int difficultyLevel, out string reason, out bool needsLegacyFallback)
 	{
 		reason = "";
 		needsLegacyFallback = false;
@@ -1155,6 +1160,11 @@ public static class DropAnalyzer
 		{
 			reason = $"NETHER(nether={battleNetherId}) floor L{level} < min_reroll_floor {profile.MinRerollFloor} — early floor, PASS (no reroll).";
 			return true;
+		}
+		int effectiveDifficulty = difficultyLevel;
+		if (effectiveDifficulty <= 0)
+		{
+			effectiveDifficulty = NetherRoute.GetActiveDifficulty(battleNetherId);
 		}
 		if (profile.Rules != null)
 		{
@@ -1180,8 +1190,23 @@ public static class DropAnalyzer
 				{
 					continue;
 				}
+				if (effectiveDifficulty > 0)
+				{
+					if (rule.difficulties != null && rule.difficulties.Count > 0 && !rule.difficulties.Contains(effectiveDifficulty))
+					{
+						continue;
+					}
+					if (rule.difficulty_min > 0 && effectiveDifficulty < rule.difficulty_min)
+					{
+						continue;
+					}
+					if (rule.difficulty_max > 0 && effectiveDifficulty > rule.difficulty_max)
+					{
+						continue;
+					}
+				}
 				bool flag = EvaluateNetherRuleCore(rule, drops, profile, level, floorType, rerollAttempt, out var detail);
-				reason = $"NETHER rule '{rule.comment}' @L{level} type{floorType} (nether={battleNetherId}, equipCt={rule.equip_content_type?.ToString() ?? "any"}): {detail} → {(flag ? "PASS" : "FAIL")}.";
+				reason = $"NETHER rule '{rule.comment}' @L{level} type{floorType} difficulty={effectiveDifficulty} (nether={battleNetherId}, equipCt={rule.equip_content_type?.ToString() ?? "any"}): {detail} → {(flag ? "PASS" : "FAIL")}.";
 				return flag;
 			}
 		}

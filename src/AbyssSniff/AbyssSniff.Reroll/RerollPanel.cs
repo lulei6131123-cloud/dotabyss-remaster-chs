@@ -17,7 +17,7 @@ public static class RerollPanel
 		RerollToggles.Kind.Nether2,
 		RerollToggles.Kind.Exploration,
 		RerollToggles.Kind.Disaster,
-		RerollToggles.Kind.CodePurpleFirst,
+		RerollToggles.Kind.AutoPath,
 		RerollToggles.Kind.ForceChain,
 		RerollToggles.Kind.DiagnosticLog
 	};
@@ -372,7 +372,7 @@ public static class RerollPanel
 		foreach (RerollToggles.Kind kind in rows)
 		{
 			bool flag = RerollToggles.Get(kind);
-			bool flag2 = !master && kind != 0 && kind != RerollToggles.Kind.CodePurpleFirst && kind != RerollToggles.Kind.ForceChain && kind != RerollToggles.Kind.DiagnosticLog;
+			bool flag2 = !master && kind != 0 && kind != RerollToggles.Kind.ForceChain && kind != RerollToggles.Kind.DiagnosticLog;
 			val2 = new Rect(num6, num5, num7, RowH);
 			DrawRect(val2, (!flag) ? (flag2 ? ColOffDim : ColOff) : (flag2 ? ColOnDim : ColOn));
 			GUI.Label(new Rect(val2.x + 6f, val2.y, val2.width - 46f, val2.height), RerollToggles.Label(kind), _stName);

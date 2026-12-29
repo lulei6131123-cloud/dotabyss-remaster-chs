@@ -13,6 +13,7 @@ public static class RerollToggles
 		Exploration,
 		Disaster,
 		CodePurpleFirst,
+		AutoPath,
 		ForceChain,
 		DiagnosticLog
 	}
@@ -29,7 +30,7 @@ public static class RerollToggles
 
 	private static volatile bool _disaster = true;
 
-	private static volatile bool _codePurpleFirst;
+	private static volatile bool _autoPath = true;
 
 	private static volatile bool _forceChain;
 
@@ -49,7 +50,9 @@ public static class RerollToggles
 
 	public static bool Disaster => _disaster;
 
-	public static bool CodePurpleFirst => _codePurpleFirst;
+	public static bool CodePurpleFirst => false;
+
+	public static bool AutoPath => _autoPath;
 
 	public static bool ForceChain => _forceChain;
 
@@ -66,7 +69,7 @@ public static class RerollToggles
 
 	public static string DescribeStates(bool diagnosticLogEnabled)
 	{
-		return $"总开关:{S(_master)} 深渊:{S(_nether)} 深渊-禁踏领域:{S(_nether2)} 探索:{S(_exploration)} 灾厄:{S(_disaster)} 代码紫优先:{S(_codePurpleFirst)} 水晶:{S(_forceChain)} 故障日志:{S(diagnosticLogEnabled)} 路线浮窗(F3):{S(_routeOverlay)} Boss抗性(F4):{S(_bossResistanceOverlay)}";
+		return $"总开关:{S(_master)} 深渊:{S(_nether)} 深渊-禁踏领域:{S(_nether2)} 探索:{S(_exploration)} 灾厄:{S(_disaster)} 自动寻路:{S(_autoPath)} 水晶:{S(_forceChain)} 故障日志:{S(diagnosticLogEnabled)} 路线浮窗(F3):{S(_routeOverlay)} Boss抗性(F4):{S(_bossResistanceOverlay)}";
 	}
 
 	public static void Initialize(bool configEnabled, bool forceChainDefault = false, bool nether2Default = true, bool diagnosticLogDefault = false, bool forceDiagnosticLogOn = false)
@@ -98,7 +101,8 @@ public static class RerollToggles
 			Kind.Nether2 => _nether2, 
 			Kind.Exploration => _exploration, 
 			Kind.Disaster => _disaster, 
-			Kind.CodePurpleFirst => _codePurpleFirst, 
+			Kind.CodePurpleFirst => false, 
+			Kind.AutoPath => _autoPath, 
 			Kind.ForceChain => _forceChain, 
 			Kind.DiagnosticLog => _diagnosticLog, 
 			_ => _master, 
@@ -113,7 +117,8 @@ public static class RerollToggles
 			Kind.Nether2 => "深渊-禁踏领域", 
 			Kind.Exploration => "探索", 
 			Kind.Disaster => "灾厄", 
-			Kind.CodePurpleFirst => "代码紫优先", 
+			Kind.CodePurpleFirst => "代码紫优先（已废弃）", 
+			Kind.AutoPath => "自动寻路", 
 			Kind.ForceChain => "水晶", 
 			Kind.DiagnosticLog => "故障日志", 
 			_ => "总开关", 
@@ -122,6 +127,10 @@ public static class RerollToggles
 
 	public static void Toggle(Kind k)
 	{
+		if (k == Kind.CodePurpleFirst)
+		{
+			return;
+		}
 		bool flag = !Get(k);
 		switch (k)
 		{
@@ -137,8 +146,8 @@ public static class RerollToggles
 		case Kind.Disaster:
 			_disaster = flag;
 			break;
-		case Kind.CodePurpleFirst:
-			_codePurpleFirst = flag;
+		case Kind.AutoPath:
+			_autoPath = flag;
 			break;
 		case Kind.ForceChain:
 			_forceChain = flag;
@@ -153,7 +162,7 @@ public static class RerollToggles
 		}
 		string value = k switch
 		{
-			Kind.CodePurpleFirst => flag ? $"（侵蚀 <{NetherBuffPicker.PurpleFirstErosionLimit} 时采用 紫 > 红 = 黄 > 蓝；达到门槛后自动回到五蓝策略）" : "（下一次代码选择起恢复侵蚀减免策略）", 
+			Kind.AutoPath => flag ? "（自动按路线评分推进深渊楼层）" : "（仅被动刷新 F3 路线浮窗与实时状态，不自动移动）", 
 			Kind.ForceChain => flag ? "（战斗中魔力/人数达标就自动放水晶；不受总开关影响）" : "（不再自动放水晶）", 
 			Kind.DiagnosticLog => flag ? "（开始记录关键警告/错误到游戏根目录 MOD故障诊断日志.txt）" : "（停止记录故障日志，已写入关闭标记）", 
 			_ => flag ? "" : ((k == Kind.Master) ? "（不 reroll、不自动点击、不选深渊代码、不自动寻路；**「水晶」列不受影响**）" : "（该类型只判定并记录日志，不会撤退/全灭/回广场；自动点击/选卡/寻路仍照常运行）"), 
@@ -164,6 +173,16 @@ public static class RerollToggles
 			try
 			{
 				ToastOverlay.Show(flag ? "故障日志：已开启（游戏根目录 MOD故障诊断日志.txt）" : "故障日志：已关闭");
+			}
+			catch
+			{
+			}
+		}
+		if (k == Kind.AutoPath)
+		{
+			try
+			{
+				ToastOverlay.Show(flag ? "自动寻路：已开启" : "自动寻路：已关闭");
 			}
 			catch
 			{
@@ -263,7 +282,9 @@ public static class RerollToggles
 						_disaster = flag;
 						break;
 					case "codepurplefirst":
-						_codePurpleFirst = flag;
+						break;
+					case "autopath":
+						_autoPath = flag;
 						break;
 					case "forcechain":
 						_forceChain = flag;
@@ -295,7 +316,7 @@ public static class RerollToggles
 	{
 		try
 		{
-			File.WriteAllText(StatePath, "# AbyssSniff reroll 开关（右上角面板及 F3/F4 写入；1=ON 0=OFF）\r\n" + $"master={_master}\r\n" + $"nether={_nether}\r\n" + $"nether2={_nether2}\r\n" + $"exploration={_exploration}\r\n" + $"disaster={_disaster}\r\n" + $"codepurplefirst={_codePurpleFirst}\r\n" + $"forcechain={_forceChain}\r\n" + $"diagnosticlog={_diagnosticLog}\r\n" + $"routeoverlay={_routeOverlay}\r\n" + $"bossresistanceoverlay={_bossResistanceOverlay}\r\n");
+			File.WriteAllText(StatePath, "# AbyssSniff reroll 开关（右上角面板及 F3/F4 写入；1=ON 0=OFF）\r\n" + $"master={_master}\r\n" + $"nether={_nether}\r\n" + $"nether2={_nether2}\r\n" + $"exploration={_exploration}\r\n" + $"disaster={_disaster}\r\n" + $"autopath={_autoPath}\r\n" + $"forcechain={_forceChain}\r\n" + $"diagnosticlog={_diagnosticLog}\r\n" + $"routeoverlay={_routeOverlay}\r\n" + $"bossresistanceoverlay={_bossResistanceOverlay}\r\n");
 		}
 		catch (Exception ex)
 		{

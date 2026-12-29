@@ -43,7 +43,7 @@ public static class NetherCheckpointPatch
 		_nether2Floor = ((nether2Floor >= 10 && nether2Floor <= 20 && nether2Floor % 10 == 0) ? nether2Floor : 10);
 		bool flag = _nether1Floor != 10 || _nether2Floor != 10;
 		Plugin.LogBoth($"[Checkpoint] config: nether1Floor={_nether1Floor} nether2Floor={_nether2Floor} enabled={flag}");
-		if (!flag)
+		if (_harmony != null)
 		{
 			return;
 		}
@@ -66,6 +66,10 @@ public static class NetherCheckpointPatch
 
 	private static void Pre_RequestNetherStart(NetherType __0, int __1, int __2, ref int __3, int __4)
 	{
+		if (__4 > 0)
+		{
+			NetherRoute.SetActiveDifficulty((int)__0, __4);
+		}
 		int num = __3;
 		int num2 = ((__0 == NetherType.Nether1) ? _nether1Floor : ((__0 == NetherType.Nether2) ? _nether2Floor : 10));
 		bool flag = num == 10 && ((__0 == NetherType.Nether1 && _nether1Floor != 10) || (__0 == NetherType.Nether2 && _nether2Floor != 10));

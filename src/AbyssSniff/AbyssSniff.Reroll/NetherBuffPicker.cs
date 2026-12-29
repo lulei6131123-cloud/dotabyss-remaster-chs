@@ -8,6 +8,7 @@ using AbyssSniff.Patches;
 using Il2CppInterop.Runtime;
 using Il2CppInterop.Runtime.InteropTypes;
 using Il2CppInterop.Runtime.InteropTypes.Arrays;
+using Project;
 using Project.BattleResult;
 using Project.Nether;
 using Project.Nether.AbyssCodeReplacePopup;
@@ -34,6 +35,10 @@ public static class NetherBuffPicker
 		public AbyssCodeThumbnail Thumb;
 
 		public CodeInfo Info;
+
+		public bool IsNew;
+
+		public bool IsUpgradeable;
 	}
 
 	public struct CodeInfo
@@ -55,6 +60,58 @@ public static class NetherBuffPicker
 		public int NetherId;
 
 		public int CodeType;
+	}
+
+	public enum BuffActionKind
+	{
+		TakeOffer,
+		RerollOffers,
+		Decline
+	}
+
+	public struct BuffDecision
+	{
+		public BuffActionKind Kind;
+
+		public int OfferIndex;
+
+		public string OfferName;
+
+		public string Reason;
+	}
+
+	public struct BuffOffer
+	{
+		public int Index;
+
+		public int Cat;
+
+		public string Name;
+
+		public int Level;
+
+		public int EffectType;
+
+		public long Id;
+
+		public bool IsNew;
+
+		public bool IsUpgradeable;
+	}
+
+	public struct BuffRerollState
+	{
+		public bool HasRemainingText;
+
+		public int RemainingReroll;
+
+		public int MaximumReroll;
+
+		public bool RerollButtonActive;
+
+		public bool RerollInteractable;
+
+		public bool TouchGuardActive;
 	}
 
 	public const int RUSH = 1;
@@ -152,6 +209,48 @@ public static class NetherBuffPicker
 	private static float _lastFullLog;
 
 	private static float _lastNetLog;
+
+	private const float RerollMinWaitSec = 0.85f;
+
+	private const float RerollSafeTimeoutSec = 3.5f;
+
+	private const float RerollClickMinIntervalSec = 1f;
+
+	private const float PopupInitialSettleSec = 0.35f;
+
+	private const float DecisionActionTimeoutSec = 8f;
+
+	private const int MaxConsecutiveRerollStalls = 2;
+
+	private const int MaxTargetMissingReevals = 3;
+
+	private static bool _rerollDecision;
+
+	private static bool _rerollWaitActive;
+
+	private static float _rerollClickedAt;
+
+	private static float _lastRerollClickAt;
+
+	private static int _rerollRemainingBefore = -1;
+
+	private static string _rerollSignatureBefore = "";
+
+	private static float _lastRerollLog;
+
+	private static int _rerollStallCount;
+
+	private static bool _rerollBlockedForPopup;
+
+	private static float _popupSeenAt = -1f;
+
+	private static float _decidedAt;
+
+	private static int _actionTimeoutCount;
+
+	private static int _targetMissingReevalCount;
+
+	private static float _forceDeclineUntil;
 
 	public static bool IsBusy => _buffFlowPending;
 
@@ -512,6 +611,10 @@ public static class NetherBuffPicker
 			AbyssCodeSelectPopup val = FindActive<AbyssCodeSelectPopup>();
 			if ((Object)val != (Object)null)
 			{
+				if (_popupSeenAt < 0f)
+				{
+					_popupSeenAt = Time.time;
+				}
 				_buffFlowPending = true;
 				if (text != "off" || flag)
 				{
@@ -519,8 +622,25 @@ public static class NetherBuffPicker
 				}
 				return !flag && text != "off";
 			}
+			_popupSeenAt = -1f;
+			if (_declineDecision && _acceptSubmitted)
+			{
+				_forceDecline = false;
+				_forceDeclineUntil = 0f;
+			}
+			else if (_forceDecline && _forceDeclineUntil > 0f && Time.time >= _forceDeclineUntil)
+			{
+				_forceDecline = false;
+				_forceDeclineUntil = 0f;
+			}
 			_decided = false;
 			_declineDecision = false;
+			_rerollDecision = false;
+			_rerollStallCount = 0;
+			_rerollBlockedForPopup = false;
+			_actionTimeoutCount = 0;
+			_targetMissingReevalCount = 0;
+			ClearRerollWaitState();
 			_targetName = null;
 			_selectedTarget = false;
 			_acceptSubmitted = false;
@@ -528,6 +648,8 @@ public static class NetherBuffPicker
 			{
 				_buffFlowPending = false;
 				_confirmUntil = 0f;
+				_forceDecline = false;
+				_forceDeclineUntil = 0f;
 				return false;
 			}
 			if (AutoNext && Time.time < _confirmUntil && ClickConfirmButton())
@@ -535,6 +657,7 @@ public static class NetherBuffPicker
 				_confirmUntil = 0f;
 				_buffFlowPending = false;
 				_forceDecline = false;
+				_forceDeclineUntil = 0f;
 				Plugin.LogBoth("[Buff] flow complete after one confirmation click; AutoPath released.");
 				return true;
 			}
@@ -544,6 +667,11 @@ public static class NetherBuffPicker
 				_confirmUntil = 0f;
 				_buffFlowPending = false;
 				_forceDecline = false;
+				_forceDeclineUntil = 0f;
+			}
+			else if (_buffFlowPending && _confirmUntil <= 0f && !_forceDecline)
+			{
+				_buffFlowPending = false;
 			}
 			if (AutoNext && ClickNetherResultNext())
 			{
@@ -559,8 +687,6 @@ public static class NetherBuffPicker
 
 	private static void HandleBuffPopup(AbyssCodeSelectPopup popup, bool observe)
 	{
-		//IL_06e7: Unknown result type (might be due to invalid IL or missing references)
-		//IL_06f2: Expected O, but got Unknown
 		if (_catById.Count == 0)
 		{
 			LoadCatalog();
@@ -568,9 +694,9 @@ public static class NetherBuffPicker
 		NetherDomainProfile activeProfile = NetherRoute.GetActiveProfile();
 		int netherId = ((activeProfile != null) ? activeProfile.NetherId : ((NetherRoute.ActiveNetherId == 2) ? 2 : 1));
 		string text = ((activeProfile != null) ? (activeProfile.AutobuffMode ?? "") : Mode).Trim().ToLowerInvariant();
-		int num5 = ((activeProfile != null) ? activeProfile.SafeCodeCap : SafeCap);
-		int num6 = ((activeProfile != null) ? activeProfile.PurpleFirstErosionLimit : PurpleFirstErosionLimit);
-		List<Offer> list = ReadOffers();
+		int safeCap = ((activeProfile != null) ? activeProfile.SafeCodeCap : SafeCap);
+		int purpleUntil = ((activeProfile != null) ? activeProfile.PurpleFirstErosionLimit : PurpleFirstErosionLimit);
+		List<Offer> list = ReadOffers(popup);
 		if (list.Count == 0)
 		{
 			if (Time.time - _lastLog > 3f)
@@ -581,81 +707,230 @@ public static class NetherBuffPicker
 			return;
 		}
 		list.Sort((Offer a, Offer b) => a.Index - b.Index);
-		if (!_decided)
+		BuffRerollState rerollState = ReadRerollState(popup);
+		string signature = ComputeOffersSignature(list);
+		if (_rerollWaitActive)
 		{
-			string source;
-			int[] array = ReadCategoryCounts(out source);
-			int num = array[1];
-			int num2 = array[2];
-			int num3 = array[3];
-			int num4 = array[4];
-			DumpGauges();
-			if (num == 0 && num2 == 0 && num3 == 0 && num4 == 0)
+			float elapsed = Time.time - _rerollClickedAt;
+			float displayDelay = 0f;
+			try
 			{
-				_tookErosionDown[netherId] = false;
+				displayDelay = Mathf.Max(0f, popup._rerollDisplayUpdateDelaySeconds);
 			}
-			if (num3 > 0 && num4 > 0 && Time.time - _lastNetLog > 30f)
+			catch
 			{
-				_lastNetLog = Time.time;
-				Plugin.WarnBoth($"[Buff] ⚠\ufe0f gauge 語意變了？藍{num3} 與 紫{num4} 同時 >0（已知應為淨值夾 0）⇒ 現在改當原始張數用，淨藍＝{num3 - num4}。");
 			}
-			bool flag = _tookErosionDown[netherId] || NetherRoute.HasActiveCodeWithEffectType(7, netherId);
-			int num7 = num4;
-			int num8 = num3 - num7;
-			bool anti = flag || num8 >= num5;
-			int currentErosion = NetherRoute.CurrentErosion;
-			bool flag2 = RerollToggles.CodePurpleFirst && currentErosion >= 0 && currentErosion < num6;
-			int cur;
-			int max;
-			bool flag3 = ReadCodeAmount(popup, out cur, out max);
-			int decision;
-			string why;
-			if (flag3 && cur >= max)
+			float minWait = Mathf.Max(RerollMinWaitSec, displayDelay + 0.35f);
+			if (elapsed < minWait || rerollState.TouchGuardActive)
 			{
-				decision = -1;
-				why = $"アビスコード所持数 {cur}/{max} 滿 → decline（免入替畫面）";
+				return;
 			}
-			else if (_forceDecline)
+			bool remainingDecreased = rerollState.HasRemainingText && _rerollRemainingBefore >= 0 && rerollState.RemainingReroll < _rerollRemainingBefore;
+			bool signatureChanged = !string.Equals(signature, _rerollSignatureBefore, StringComparison.Ordinal);
+			if (remainingDecreased && !signatureChanged && elapsed < Mathf.Max(1.35f, displayDelay + 0.55f))
 			{
-				decision = -1;
-				why = "剛才已掉進入替畫面（滿杯）→ decline";
+				return;
+			}
+			if (!remainingDecreased && !signatureChanged && elapsed < RerollSafeTimeoutSec)
+			{
+				return;
+			}
+			if (remainingDecreased || signatureChanged)
+			{
+				_rerollStallCount = 0;
 			}
 			else
 			{
-				decision = Choose(list, flag2, anti, flag, num, num2, num3, num4, out why);
+				_rerollStallCount++;
+				if (_rerollStallCount >= MaxConsecutiveRerollStalls)
+				{
+					_rerollBlockedForPopup = true;
+					Plugin.WarnBoth($"[Buff] reroll click stalled {_rerollStallCount}x consecutively with no refresh — disabling reroll on this popup to avoid infinite loop.");
+				}
 			}
-			_declineDecision = decision < 0;
-			_targetName = ((decision >= 0) ? list.Find((Offer o) => o.Index == decision).Name : null);
+			_rerollWaitActive = false;
+			_decided = false;
+			_rerollDecision = false;
+			if (Time.time - _lastRerollLog > 0.5f)
+			{
+				_lastRerollLog = Time.time;
+				Plugin.LogBoth($"[Buff] reroll refresh observed (elapsed={elapsed:0.00}s, remaining {_rerollRemainingBefore}→{rerollState.RemainingReroll}, sigChanged={signatureChanged}, timeout={(!remainingDecreased && !signatureChanged)}, stall={_rerollStallCount}) — re-deciding.");
+			}
+		}
+		if (!_decided && (rerollState.TouchGuardActive || (_popupSeenAt > 0f && Time.time - _popupSeenAt < PopupInitialSettleSec)))
+		{
+			return;
+		}
+		if (!_decided)
+		{
+			string source;
+			int[] counts = ReadCategoryCounts(out source);
+			int rush = counts[1];
+			int impact = counts[2];
+			int safe = counts[3];
+			int risk = counts[4];
+			DumpGauges();
+			if (rush == 0 && impact == 0 && safe == 0 && risk == 0)
+			{
+				_tookErosionDown[netherId] = false;
+			}
+			if (safe > 0 && risk > 0 && Time.time - _lastNetLog > 30f)
+			{
+				_lastNetLog = Time.time;
+				Plugin.WarnBoth($"[Buff] ⚠\ufe0f gauge 語意變了？藍{safe} 與 紫{risk} 同時 >0（已知應為淨值夾 0）⇒ 現在改當原始張數用，淨藍＝{safe - risk}。");
+			}
+			bool hasErosionDown = _tookErosionDown[netherId] || NetherRoute.HasActiveCodeWithEffectType(7, netherId);
+			int netBlue = safe - risk;
+			int currentErosion = NetherRoute.CurrentErosion;
+			bool purpleFirst = RerollToggles.CodePurpleFirst && currentErosion >= 0 && currentErosion < purpleUntil;
+			int cur;
+			int max;
+			bool amountReadable = ReadCodeAmount(popup, out cur, out max);
+			bool isFull = amountReadable && max > 0 && cur >= max;
+			bool canReroll = !_rerollBlockedForPopup && rerollState.HasRemainingText && rerollState.RemainingReroll > 0 && rerollState.RerollButtonActive && rerollState.RerollInteractable;
+			BuffDecision decision;
+			if (purpleFirst)
+			{
+				string why;
+				int legacyIndex = -1;
+				if (isFull && netherId == 1)
+				{
+					why = $"アビスコード所持数 {cur}/{max} 滿 → decline（普通深渊不替换）";
+				}
+				else
+				{
+					legacyIndex = Choose(list, true, hasErosionDown || netBlue >= safeCap, hasErosionDown, rush, impact, safe, risk, out why);
+				}
+				decision = new BuffDecision
+				{
+					Kind = ((legacyIndex >= 0) ? BuffActionKind.TakeOffer : BuffActionKind.Decline),
+					OfferIndex = legacyIndex,
+					OfferName = ((legacyIndex >= 0) ? list.Find((Offer o) => o.Index == legacyIndex).Name : null),
+					Reason = why
+				};
+			}
+			else
+			{
+				List<BuffOffer> buffOffers = new List<BuffOffer>(list.Count);
+				foreach (Offer item in list)
+				{
+					buffOffers.Add(new BuffOffer
+					{
+						Index = item.Index,
+						Cat = item.Cat,
+						Name = item.Name,
+						Level = item.Info.Level,
+						EffectType = item.Info.EffectType,
+						Id = item.Info.Id,
+						IsNew = item.IsNew,
+						IsUpgradeable = item.IsUpgradeable
+					});
+				}
+				IReadOnlyCollection<long> blockedIds = ((activeProfile != null && activeProfile.BlockedCodeIds != null && activeProfile.BlockedCodeIds.Count > 0) ? activeProfile.BlockedCodeIds.Select((int x) => (long)x).ToList() : BlockedIds);
+				bool allowErosionUp = netherId == 2 && activeProfile != null && activeProfile.BuffAllowCode140024;
+				decision = DecideAction(buffOffers, isFull, netBlue, safeCap, netherId, canReroll, false, _forceDecline, blockedIds, allowErosionUp, rush, impact);
+			}
+			_rerollDecision = decision.Kind == BuffActionKind.RerollOffers;
+			_declineDecision = decision.Kind == BuffActionKind.Decline;
+			_targetName = ((decision.Kind == BuffActionKind.TakeOffer) ? decision.OfferName : null);
 			_selectedTarget = false;
 			_acceptSubmitted = false;
 			_decided = true;
+			_decidedAt = Time.time;
 			List<string> list2 = new List<string>();
-			foreach (Offer item in list)
+			foreach (Offer item2 in list)
 			{
-				list2.Add($"[{item.Index}]{CatName(item.Cat)}:{item.Name}{DescribeInfo(item.Info)}");
+				list2.Add($"[{item2.Index}]{CatName(item2.Cat)}:{item2.Name}{DescribeInfo(item2.Info)}{(item2.IsNew ? ",NEW" : "")}{(item2.IsUpgradeable ? ",UP" : "")}");
 			}
-			string value = (flag3 ? $"{cur}/{max}" : "?");
-			string value2 = (flag ? "YES(EffectType=7 減免，無條件)" : ((num8 >= num5) ? $"YES(skill 淨藍{num8}>={num5}，會被紫吃掉)" : $"NO(淨藍{num8}/{num5}, pkt={NetherRoute.ActiveCodeIds.Length})"));
-			string value3 = ((!RerollToggles.CodePurpleFirst) ? "原策略(toggle OFF)" : (flag2 ? $"紫優先(浸食{currentErosion}<{num6})" : ((currentErosion < 0) ? "原策略(浸食未知，fail-safe)" : $"原策略(浸食{currentErosion}>={num6})")));
-			Plugin.WarnBoth($"[Buff] offers {{ {string.Join(", ", list2)} }}; held={value}; 淨色數(gauge已互扣) 紅{num}/黃{num2}/藍{num3}/紫{num4} → 淨藍={num8} ({source}); 浸食減免={value2}; strategy={value3} → LOCKED {(_declineDecision ? "DECLINE" : ("TAKE '" + _targetName + "'"))} ({why}) [mode={text}, nether={netherId}, safe_cap={num5}, purple_until={num6}]");
+			string amountText = (amountReadable ? $"{cur}/{max}" : "?");
+			string value2 = (hasErosionDown ? "YES(EffectType=7 減免，無條件)" : ((netBlue >= safeCap) ? $"YES(skill 淨藍{netBlue}>={safeCap}，會被紫吃掉)" : $"NO(淨藍{netBlue}/{safeCap}, pkt={NetherRoute.ActiveCodeIds.Length})"));
+			string value3 = ((!RerollToggles.CodePurpleFirst) ? "四阶段(紫硬禁)" : (purpleFirst ? $"紫優先(浸食{currentErosion}<{purpleUntil})" : ((currentErosion < 0) ? "四阶段(浸食未知)" : $"四阶段(浸食{currentErosion}>={purpleUntil})")));
+			string rerollRemain = (rerollState.HasRemainingText ? (rerollState.RemainingReroll + "/" + rerollState.MaximumReroll) : "?");
+			string rerollText = "reroll=" + rerollRemain + ",btn=" + (rerollState.RerollButtonActive ? "1" : "0") + "/" + (rerollState.RerollInteractable ? "1" : "0") + ",touch=" + (rerollState.TouchGuardActive ? "1" : "0") + ",can=" + (canReroll ? "1" : "0");
+			Plugin.WarnBoth($"[Buff] offers {{ {string.Join(", ", list2)} }}; held={amountText} full={isFull}; 淨色數(gauge已互扣) 紅{rush}/黃{impact}/藍{safe}/紫{risk} → 淨藍={netBlue} ({source}); 浸食減免={value2}; strategy={value3}; {rerollText} → {decision.Kind} '{_targetName}' ({decision.Reason}) [mode={text}, nether={netherId}, safe_cap={safeCap}]");
 		}
 		if (text != "on" || observe)
 		{
 			return;
 		}
+		if (_rerollDecision)
+		{
+			if (rerollState.TouchGuardActive)
+			{
+				return;
+			}
+			if (!rerollState.RerollButtonActive || !rerollState.RerollInteractable || !rerollState.HasRemainingText || rerollState.RemainingReroll <= 0)
+			{
+				if (Time.time - _lastRerollLog > 1f)
+				{
+					_lastRerollLog = Time.time;
+					Plugin.WarnBoth("[Buff] reroll wanted but button/remaining unavailable — resetting decision to re-evaluate without reroll.");
+				}
+				_rerollDecision = false;
+				_decided = false;
+				return;
+			}
+			if (Time.time - _lastRerollClickAt < RerollClickMinIntervalSec)
+			{
+				return;
+			}
+			if (ClickRerollButton(popup))
+			{
+				_lastRerollClickAt = Time.time;
+				_rerollClickedAt = Time.time;
+				_rerollWaitActive = true;
+				_rerollRemainingBefore = (rerollState.HasRemainingText ? rerollState.RemainingReroll : -1);
+				_rerollSignatureBefore = signature;
+				_lastRerollLog = Time.time;
+				Plugin.WarnBoth($"[Buff] reroll clicked (remaining={rerollState.RemainingReroll}/{rerollState.MaximumReroll}) — waiting >= {RerollMinWaitSec:0.00}s for refresh (timeout {RerollSafeTimeoutSec:0.0}s).");
+			}
+			return;
+		}
 		if (_declineDecision)
 		{
-			if (!_acceptSubmitted && ClickPopupButton(popup, "_declineButton", DeclineLabels))
+			if (!_acceptSubmitted)
 			{
-				_acceptSubmitted = true;
-				Plugin.WarnBoth("[Buff] 不领取 (受け取らない) clicked.");
-				_confirmUntil = Time.time + 10f;
+				if (ClickPopupButton(popup, "_declineButton", DeclineLabels))
+				{
+					_acceptSubmitted = true;
+					Plugin.WarnBoth("[Buff] 不领取 (受け取らない) clicked.");
+					_confirmUntil = Time.time + 10f;
+				}
+				else if (_decidedAt > 0f && Time.time - _decidedAt > DecisionActionTimeoutSec)
+				{
+					_decidedAt = Time.time;
+					_actionTimeoutCount++;
+					if (_actionTimeoutCount <= 1)
+					{
+						_decided = false;
+						Plugin.WarnBoth("[Buff] _declineButton not clickable within timeout — re-evaluating popup once.");
+					}
+					else
+					{
+						_buffFlowPending = false;
+						Plugin.WarnBoth("[Buff] _declineButton persistently unclickable — releasing AutoPath guard.");
+					}
+				}
 			}
 			return;
 		}
 		Offer offer = list.Find((Offer o) => o.Name == _targetName);
 		if ((Object)offer.Thumb == (Object)null)
 		{
+			_targetMissingReevalCount++;
+			_selectedTarget = false;
+			_acceptSubmitted = false;
+			if (_targetMissingReevalCount <= MaxTargetMissingReevals)
+			{
+				_decided = false;
+				Plugin.WarnBoth($"[Buff] target '{_targetName}' disappeared after late card refresh ({_targetMissingReevalCount}/{MaxTargetMissingReevals}) — resetting decision to re-evaluate live offers.");
+			}
+			else
+			{
+				_declineDecision = true;
+				_decidedAt = Time.time;
+				Plugin.WarnBoth($"[Buff] target '{_targetName}' missing >{MaxTargetMissingReevals}x — falling back to Decline.");
+			}
 			return;
 		}
 		if (!_selectedTarget)
@@ -666,24 +941,465 @@ public static class NetherBuffPicker
 				_selectedAt = Time.time;
 				Plugin.WarnBoth("[Buff] selected '" + _targetName + "' — settling before 领取.");
 			}
-		}
-		else if (!_acceptSubmitted && !(Time.time - _selectedAt < 0.8f) && ClickPopupButton(popup, "_receiveButton", ReceiveLabels))
-		{
-			_acceptSubmitted = true;
-			if (offer.Info.EffectType == 7)
+			else if (_decidedAt > 0f && Time.time - _decidedAt > DecisionActionTimeoutSec)
 			{
-				_tookErosionDown[netherId] = true;
-				Plugin.WarnBoth("[Buff] 已取得浸食減免（" + offer.Name + "）→ 之後可放心拿紫。");
+				_decidedAt = Time.time;
+				_actionTimeoutCount++;
+				if (_actionTimeoutCount <= 1)
+				{
+					_decided = false;
+					Plugin.WarnBoth("[Buff] thumbnail click timed out — re-evaluating popup once.");
+				}
+				else
+				{
+					_declineDecision = true;
+					Plugin.WarnBoth("[Buff] thumbnail click failed repeatedly — falling back to Decline.");
+				}
 			}
-			Plugin.WarnBoth("[Buff] 领取 (受け取る) '" + _targetName + "' clicked.");
-			_confirmUntil = Time.time + 10f;
-			_lastExtraReceiveClick = Time.time;
+		}
+		else if (!_acceptSubmitted && !(Time.time - _selectedAt < 0.8f))
+		{
+			if (ClickPopupButton(popup, "_receiveButton", ReceiveLabels))
+			{
+				_acceptSubmitted = true;
+				if (offer.Info.EffectType == 7)
+				{
+					_tookErosionDown[netherId] = true;
+					Plugin.WarnBoth("[Buff] 已取得浸食減免（" + offer.Name + "）→ 之後可放心拿紫。");
+				}
+				Plugin.WarnBoth("[Buff] 领取 (受け取る) '" + _targetName + "' clicked.");
+				_confirmUntil = Time.time + 10f;
+				_lastExtraReceiveClick = Time.time;
+			}
+			else if (Time.time - _selectedAt > DecisionActionTimeoutSec)
+			{
+				_selectedTarget = false;
+				_actionTimeoutCount++;
+				_decidedAt = Time.time;
+				if (_actionTimeoutCount <= 1)
+				{
+					_decided = false;
+					Plugin.WarnBoth("[Buff] _receiveButton not clickable within timeout — re-selecting/re-evaluating once.");
+				}
+				else
+				{
+					_declineDecision = true;
+					Plugin.WarnBoth("[Buff] _receiveButton persistently unclickable — falling back to Decline.");
+				}
+			}
 		}
 		else if (_acceptSubmitted && Time.time - _selectedAt > 1.5f && Time.time - _lastExtraReceiveClick > 1.5f && ClickPopupButton(popup, "_receiveButton", ReceiveLabels))
 		{
 			_lastExtraReceiveClick = Time.time;
 			Plugin.WarnBoth("[Buff] 探索报酬的领取 clicked again (post-accept confirmation).");
 		}
+	}
+
+	public static bool TryParseRerollText(string text, out int remaining, out int maximum)
+	{
+		remaining = 0;
+		maximum = 0;
+		if (string.IsNullOrWhiteSpace(text))
+		{
+			return false;
+		}
+		StringBuilder stringBuilder = new StringBuilder();
+		bool inTag = false;
+		for (int i = 0; i < text.Length; i++)
+		{
+			char c = text[i];
+			if (c == '<')
+			{
+				inTag = true;
+				continue;
+			}
+			if (inTag)
+			{
+				if (c == '>')
+				{
+					inTag = false;
+				}
+				continue;
+			}
+			if (c >= '０' && c <= '９')
+			{
+				stringBuilder.Append((char)(c - 65296 + 48));
+			}
+			else
+			{
+				stringBuilder.Append(c);
+			}
+		}
+		string text2 = stringBuilder.ToString();
+		List<int> list = new List<int>();
+		int num = 0;
+		bool flag = false;
+		for (int j = 0; j < text2.Length; j++)
+		{
+			char c2 = text2[j];
+			if (c2 >= '0' && c2 <= '9')
+			{
+				if (num < 1000000)
+				{
+					num = num * 10 + (c2 - '0');
+				}
+				flag = true;
+			}
+			else if (flag)
+			{
+				list.Add(num);
+				num = 0;
+				flag = false;
+			}
+		}
+		if (flag)
+		{
+			list.Add(num);
+		}
+		if (list.Count == 0)
+		{
+			return false;
+		}
+		remaining = list[0];
+		maximum = ((list.Count >= 2) ? list[1] : 0);
+		return true;
+	}
+
+	public static BuffRerollState ReadRerollState(AbyssCodeSelectPopup popup)
+	{
+		BuffRerollState result = default(BuffRerollState);
+		if ((Object)popup == (Object)null)
+		{
+			return result;
+		}
+		try
+		{
+			TMP_Text remainingRerollText = popup._remainingRerollText;
+			if ((Object)remainingRerollText != (Object)null)
+			{
+				int num;
+				int num2;
+				if (TryParseRerollText(remainingRerollText.text, out num, out num2))
+				{
+					result.HasRemainingText = true;
+					result.RemainingReroll = num;
+					result.MaximumReroll = num2;
+				}
+			}
+			TMP_Text maximumRerollText = popup._maximumRerollText;
+			if ((Object)maximumRerollText != (Object)null && result.MaximumReroll <= 0)
+			{
+				int num3;
+				int num4;
+				if (TryParseRerollText(maximumRerollText.text, out num3, out num4) && num3 > 0)
+				{
+					result.MaximumReroll = num3;
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			Plugin.ErrorBoth("[Buff] ReadRerollState text: " + ex.Message);
+		}
+		try
+		{
+			AppButton rerollButton = popup._rerollButton;
+			if ((Object)rerollButton != (Object)null)
+			{
+				GameObject gameObject = ((Component)rerollButton).gameObject;
+				if ((Object)gameObject != (Object)null && gameObject.activeInHierarchy && ((Behaviour)rerollButton).isActiveAndEnabled)
+				{
+					result.RerollButtonActive = true;
+					result.RerollInteractable = ((Selectable)rerollButton).interactable;
+				}
+			}
+		}
+		catch (Exception ex2)
+		{
+			Plugin.ErrorBoth("[Buff] ReadRerollState button: " + ex2.Message);
+		}
+		try
+		{
+			GameObject touchGuardRoot = popup._touchGuardRoot;
+			result.TouchGuardActive = (Object)touchGuardRoot != (Object)null && touchGuardRoot.activeInHierarchy;
+		}
+		catch (Exception ex3)
+		{
+			Plugin.ErrorBoth("[Buff] ReadRerollState guard: " + ex3.Message);
+		}
+		return result;
+	}
+
+	private static bool ClickRerollButton(AbyssCodeSelectPopup popup)
+	{
+		try
+		{
+			AppButton rerollButton = popup._rerollButton;
+			if ((Object)rerollButton == (Object)null || !((Selectable)rerollButton).interactable)
+			{
+				return false;
+			}
+			((UnityEvent)rerollButton.onClick).Invoke();
+			return true;
+		}
+		catch (Exception ex)
+		{
+			Plugin.ErrorBoth("[Buff] ClickRerollButton: " + ex.Message);
+			return false;
+		}
+	}
+
+	private static void ClearRerollWaitState()
+	{
+		_rerollWaitActive = false;
+		_rerollDecision = false;
+		_rerollClickedAt = 0f;
+		_rerollRemainingBefore = -1;
+		_rerollSignatureBefore = "";
+	}
+
+	private static string ComputeOffersSignature(List<Offer> offers)
+	{
+		StringBuilder stringBuilder = new StringBuilder();
+		foreach (Offer offer in offers)
+		{
+			stringBuilder.Append(offer.Index).Append(':').Append(offer.Name).Append(':').Append(offer.Info.Level).Append(':').Append(offer.IsNew ? 'N' : '-').Append(offer.IsUpgradeable ? 'U' : '-').Append('|');
+		}
+		return stringBuilder.ToString();
+	}
+
+	public static BuffDecision DecideAction(IReadOnlyList<BuffOffer> offers, bool isFull, int netBlue, int safeCap, int netherId, bool canReroll, bool purpleFirst = false, bool forceDecline = false, IReadOnlyCollection<long> blockedIds = null, bool allowErosionUp = false, int rush = 0, int impact = 0)
+	{
+		List<BuffOffer> eligible = new List<BuffOffer>();
+		if (offers != null)
+		{
+			foreach (BuffOffer offer in offers)
+			{
+				if (offer.Cat < RUSH || offer.Cat > RISK)
+				{
+					continue;
+				}
+				if (!purpleFirst && offer.Cat == RISK)
+				{
+					continue;
+				}
+				if (blockedIds != null && blockedIds.Contains(offer.Id))
+				{
+					continue;
+				}
+				if (offer.EffectType == ET_EROSION_UP && !allowErosionUp)
+				{
+					continue;
+				}
+				eligible.Add(offer);
+			}
+		}
+		if (forceDecline)
+		{
+			return MakeDecision(BuffActionKind.Decline, -1, null, "forceDecline 逃生态（刚误入替换窗退回）→ 强制不领取");
+		}
+		if (isFull)
+		{
+			if (netherId == 1)
+			{
+				return MakeDecision(BuffActionKind.Decline, -1, null, "满槽且普通深渊(netherId==1) → 直接不领取");
+			}
+			List<BuffOffer> upgradable = new List<BuffOffer>();
+			foreach (BuffOffer offer2 in eligible)
+			{
+				if (offer2.IsUpgradeable && !offer2.IsNew && (offer2.Cat == SAFE || offer2.Cat == RUSH || offer2.Cat == IMPACT))
+				{
+					upgradable.Add(offer2);
+				}
+			}
+			BuffOffer? bestUp = PickPreferred(upgradable, purpleFirst, rush, impact, false);
+			if (bestUp.HasValue)
+			{
+				BuffOffer v = bestUp.Value;
+				return MakeDecision(BuffActionKind.TakeOffer, v.Index, v.Name, $"满槽禁踏可升级卡({CatName(v.Cat)}) → 原地升级");
+			}
+			if (canReroll)
+			{
+				return MakeDecision(BuffActionKind.RerollOffers, -1, null, "满槽禁踏无可升级卡且可重掷 → 继续重掷搜寻");
+			}
+			return MakeDecision(BuffActionKind.Decline, -1, null, "满槽禁踏无可升级卡且重掷耗尽 → 不领取");
+		}
+		if (netBlue < safeCap)
+		{
+			List<BuffOffer> blues = new List<BuffOffer>();
+			foreach (BuffOffer offer3 in eligible)
+			{
+				if (offer3.Cat == SAFE)
+				{
+					blues.Add(offer3);
+				}
+			}
+			if (blues.Count > 0)
+			{
+				BuffOffer v2 = PickBestBlue(blues);
+				return MakeDecision(BuffActionKind.TakeOffer, v2.Index, v2.Name, $"未满槽且净蓝{netBlue}<{safeCap} → 取合法蓝卡(Cat==3)");
+			}
+			if (canReroll)
+			{
+				return MakeDecision(BuffActionKind.RerollOffers, -1, null, $"未满槽且净蓝{netBlue}<{safeCap}、无合法蓝卡，可重掷 → 重掷");
+			}
+			List<BuffOffer> ry = new List<BuffOffer>();
+			foreach (BuffOffer offer4 in eligible)
+			{
+				if (offer4.Cat == RUSH || offer4.Cat == IMPACT)
+				{
+					ry.Add(offer4);
+				}
+			}
+			BuffOffer? bestRy = PickBestRedYellow(ry, rush, impact);
+			if (bestRy.HasValue)
+			{
+				BuffOffer v3 = bestRy.Value;
+				return MakeDecision(BuffActionKind.TakeOffer, v3.Index, v3.Name, $"未满槽且净蓝{netBlue}<{safeCap}、无合法蓝卡且不可重掷 → 红黄平衡兜底");
+			}
+			return MakeDecision(BuffActionKind.Decline, -1, null, "未满槽且净蓝不足、无任何合法非紫卡 → 不领取");
+		}
+		BuffOffer? bestAny = PickPreferred(eligible, purpleFirst, rush, impact, false);
+		if (bestAny.HasValue)
+		{
+			BuffOffer v4 = bestAny.Value;
+			return MakeDecision(BuffActionKind.TakeOffer, v4.Index, v4.Name, $"未满槽且净蓝{netBlue}>={safeCap} → 省重掷，蓝>红黄平衡择优");
+		}
+		if (canReroll)
+		{
+			return MakeDecision(BuffActionKind.RerollOffers, -1, null, $"未满槽且净蓝{netBlue}>={safeCap}，但三张全被排除 → 重掷");
+		}
+		return MakeDecision(BuffActionKind.Decline, -1, null, $"未满槽且净蓝{netBlue}>={safeCap}，三张全被排除且不可重掷 → 不领取");
+	}
+
+	private static BuffDecision MakeDecision(BuffActionKind kind, int index, string name, string reason)
+	{
+		BuffDecision result = default(BuffDecision);
+		result.Kind = kind;
+		result.OfferIndex = index;
+		result.OfferName = name;
+		result.Reason = reason;
+		return result;
+	}
+
+	private static BuffOffer? PickPreferred(List<BuffOffer> candidates, bool purpleFirst, int rush, int impact, bool phase1BlueOrder)
+	{
+		if (candidates == null || candidates.Count == 0)
+		{
+			return null;
+		}
+		List<BuffOffer> blues = new List<BuffOffer>();
+		List<BuffOffer> redYellow = new List<BuffOffer>();
+		List<BuffOffer> purples = new List<BuffOffer>();
+		foreach (BuffOffer c in candidates)
+		{
+			if (c.Cat == SAFE)
+				blues.Add(c);
+			else if (c.Cat == RUSH || c.Cat == IMPACT)
+				redYellow.Add(c);
+			else if (c.Cat == RISK && purpleFirst)
+				purples.Add(c);
+		}
+		if (blues.Count > 0)
+		{
+			if (phase1BlueOrder)
+				return PickBestBlue(blues);
+			return PickBestBlue(blues);
+		}
+		if (redYellow.Count > 0)
+		{
+			return PickBestRedYellow(redYellow, rush, impact);
+		}
+		if (purples.Count > 0)
+		{
+			BuffOffer best = purples[0];
+			foreach (BuffOffer p in purples)
+			{
+				if (p.Level > best.Level || (p.Level == best.Level && p.Index < best.Index))
+					best = p;
+			}
+			return best;
+		}
+		return null;
+	}
+
+	private static BuffOffer PickBestBlue(List<BuffOffer> blues)
+	{
+		BuffOffer best = blues[0];
+		int bestTier = BlueTier(best);
+		foreach (BuffOffer b in blues)
+		{
+			int tier = BlueTier(b);
+			if (tier > bestTier || (tier == bestTier && (b.Level > best.Level || (b.Level == best.Level && b.Index < best.Index))))
+			{
+				best = b;
+				bestTier = tier;
+			}
+		}
+		return best;
+	}
+
+	private static int BlueTier(BuffOffer o)
+	{
+		int num = 0;
+		if (o.EffectType == ET_EROSION_DOWN)
+		{
+			num += 4;
+		}
+		if (o.IsUpgradeable)
+		{
+			num += 2;
+		}
+		if (o.EffectType == ET_POINT_BOOST)
+		{
+			num += 1;
+		}
+		return num;
+	}
+
+	private static BuffOffer? PickBestRedYellow(List<BuffOffer> ry, int rush, int impact)
+	{
+		if (ry == null || ry.Count == 0)
+		{
+			return null;
+		}
+		BuffOffer best = ry[0];
+		foreach (BuffOffer c in ry)
+		{
+			if (CompareRedYellow(c, best, rush, impact) < 0)
+			{
+				best = c;
+			}
+		}
+		return best;
+	}
+
+	private static int CompareRedYellow(BuffOffer a, BuffOffer b, int rush, int impact)
+	{
+		if (a.Cat != b.Cat)
+		{
+			bool redFirst = rush <= impact;
+			int preferred = (redFirst ? RUSH : IMPACT);
+			return ((a.Cat == preferred) ? (-1) : 1);
+		}
+		if (a.IsUpgradeable != b.IsUpgradeable)
+		{
+			return (a.IsUpgradeable ? (-1) : 1);
+		}
+		if (LeaseFirst)
+		{
+			bool flagA = a.EffectType == ET_POINT_BOOST;
+			bool flagB = b.EffectType == ET_POINT_BOOST;
+			if (flagA != flagB)
+			{
+				return (flagA ? (-1) : 1);
+			}
+		}
+		if (a.Level != b.Level)
+		{
+			return ((a.Level > b.Level) ? (-1) : 1);
+		}
+		return a.Index.CompareTo(b.Index);
 	}
 
 	private static int Choose(List<Offer> offers, bool purpleFirst, bool anti, bool codeAnti, int rush, int impact, int safe, int risk, out string why)
@@ -1109,8 +1825,10 @@ public static class NetherBuffPicker
 			Plugin.WarnBoth("[Buff] " + text + " 出現＝所持数已滿卻按了受け取る → 取消退出，改按 受け取らない。");
 		}
 		_forceDecline = true;
+		_forceDeclineUntil = Time.time + 3.5f;
 		_decided = false;
 		_declineDecision = false;
+		ClearRerollWaitState();
 		_targetName = null;
 		_selectedTarget = false;
 		_acceptSubmitted = false;
@@ -1202,77 +1920,145 @@ public static class NetherBuffPicker
 		}
 	}
 
-	private static List<Offer> ReadOffers()
+	private static List<Offer> ReadOffers(AbyssCodeSelectPopup popup)
 	{
-		//IL_004f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_005a: Expected O, but got Unknown
-		//IL_0067: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0072: Expected O, but got Unknown
 		List<Offer> list = new List<Offer>();
 		List<string> list2 = new List<string>();
 		int activeNetherId = NetherRoute.ActiveNetherId;
+		HashSet<string> names = new HashSet<string>();
+		bool detailBound = false;
 		try
 		{
-			Il2CppReferenceArray<Object> val = HookProfiler.Sweep(Il2CppType.Of<AbyssCodeThumbnail>());
-			if (val == null)
+			if ((Object)popup != (Object)null && popup._abyssCodeDetailViews != null)
 			{
-				return list;
-			}
-			HashSet<string> hashSet = new HashSet<string>();
-			for (int i = 0; i < ((Il2CppArrayBase<Object>)(object)val).Length; i++)
-			{
-				AbyssCodeThumbnail val2;
-				try
+				Il2CppReferenceArray<AbyssCodeSelectPopup.AbyssCodeDetailViewWithNew> detailViews = popup._abyssCodeDetailViews;
+				for (int k = 0; k < ((Il2CppArrayBase<AbyssCodeSelectPopup.AbyssCodeDetailViewWithNew>)(object)detailViews).Length; k++)
 				{
-					val2 = ((Il2CppObjectBase)((Il2CppArrayBase<Object>)(object)val)[i]).TryCast<AbyssCodeThumbnail>();
-				}
-				catch
-				{
-					continue;
-				}
-				if ((Object)val2 == (Object)null)
-				{
-					continue;
-				}
-				bool flag;
-				try
-				{
-					flag = (Object)((Component)val2).gameObject != (Object)null && ((Component)val2).gameObject.activeInHierarchy;
-				}
-				catch
-				{
-					continue;
-				}
-				if (flag)
-				{
-					int value = -99;
+					AbyssCodeSelectPopup.AbyssCodeDetailViewWithNew detail = ((Il2CppArrayBase<AbyssCodeSelectPopup.AbyssCodeDetailViewWithNew>)(object)detailViews)[k];
+					if (detail == null)
+					{
+						continue;
+					}
+					AbyssCodeThumbnail thumb = null;
 					try
 					{
-						value = list.Count;
+						Project.NetherTop.AbyssCode.AbyssCodeDetailView view = detail._abyssCodeDetailView;
+						if ((Object)view != (Object)null)
+						{
+							thumb = view._thumbnail;
+						}
+					}
+					catch (Exception ex2)
+					{
+						Plugin.ErrorBoth("[Buff] ReadOffers detail thumbnail: " + ex2.Message);
+					}
+					if ((Object)thumb == (Object)null)
+					{
+						continue;
+					}
+					bool active;
+					try
+					{
+						GameObject gameObject = ((Component)thumb).gameObject;
+						active = (Object)gameObject != (Object)null && gameObject.activeInHierarchy;
 					}
 					catch
 					{
+						continue;
 					}
-					string text = ReadThumbName(val2);
-					int num = CategoryOfName(text, activeNetherId);
-					list2.Add($"idx{value}:'{text}'→{((num > 0) ? CatName(num) : "?")}");
-					if (num > 0 && !string.IsNullOrEmpty(text) && hashSet.Add(text))
+					if (!active)
 					{
-						list.Add(new Offer
-						{
-							Index = list.Count,
-							Cat = num,
-							Name = text,
-							Thumb = val2,
-							Info = InfoOfName(text, activeNetherId)
-						});
+						continue;
 					}
+					string text = ReadThumbName(thumb);
+					int num = CategoryOfName(text, activeNetherId);
+					if (num <= 0 || string.IsNullOrEmpty(text) || !names.Add(text))
+					{
+						continue;
+					}
+					CodeInfo info = InfoOfName(text, activeNetherId);
+					bool isNew = ReadDetailNewActive(detail) || ReadActiveFlag(thumb, "_new");
+					bool isUpgradeable = (!isNew) && (ReadDetailNewExists(detail) || ReadActiveFlag(thumb, "_levelUp") || (info.Id != 0L && NetherRoute.HasActiveCode(info.Id, activeNetherId)));
+					list2.Add($"idx{list.Count}:'{text}'→{CatName(num)}{(isNew ? "[NEW]" : "")}{(isUpgradeable ? "[UP]" : "")}[detail]");
+					list.Add(new Offer
+					{
+						Index = list.Count,
+						Cat = num,
+						Name = text,
+						Thumb = thumb,
+						Info = info,
+						IsNew = isNew,
+						IsUpgradeable = isUpgradeable
+					});
+					detailBound = true;
 				}
 			}
 		}
 		catch (Exception ex)
 		{
-			Plugin.ErrorBoth("[Buff] ReadOffers: " + ex.Message);
+			Plugin.ErrorBoth("[Buff] ReadOffers detailViews: " + ex.Message);
+		}
+		if (!detailBound)
+		{
+			try
+			{
+				Il2CppReferenceArray<Object> val = HookProfiler.Sweep(Il2CppType.Of<AbyssCodeThumbnail>());
+				if (val != null)
+				{
+					for (int i = 0; i < ((Il2CppArrayBase<Object>)(object)val).Length; i++)
+					{
+						AbyssCodeThumbnail val2;
+						try
+						{
+							val2 = ((Il2CppObjectBase)((Il2CppArrayBase<Object>)(object)val)[i]).TryCast<AbyssCodeThumbnail>();
+						}
+						catch
+						{
+							continue;
+						}
+						if ((Object)val2 == (Object)null)
+						{
+							continue;
+						}
+						bool flag;
+						try
+						{
+							flag = (Object)((Component)val2).gameObject != (Object)null && ((Component)val2).gameObject.activeInHierarchy;
+						}
+						catch
+						{
+							continue;
+						}
+						if (flag)
+						{
+							string text = ReadThumbName(val2);
+							int num = CategoryOfName(text, activeNetherId);
+							if (num <= 0 || string.IsNullOrEmpty(text) || !names.Add(text))
+							{
+								continue;
+							}
+							CodeInfo info = InfoOfName(text, activeNetherId);
+							bool isNew = ReadActiveFlag(val2, "_new");
+							bool isUpgradeable = (!isNew) && (ReadActiveFlag(val2, "_levelUp") || (info.Id != 0L && NetherRoute.HasActiveCode(info.Id, activeNetherId)));
+							list2.Add($"idx{list.Count}:'{text}'→{CatName(num)}{(isNew ? "[NEW]" : "")}{(isUpgradeable ? "[UP]" : "")}[sweep]");
+							list.Add(new Offer
+							{
+								Index = list.Count,
+								Cat = num,
+								Name = text,
+								Thumb = val2,
+								Info = info,
+								IsNew = isNew,
+								IsUpgradeable = isUpgradeable
+							});
+						}
+					}
+				}
+			}
+			catch (Exception ex3)
+			{
+				Plugin.ErrorBoth("[Buff] ReadOffers sweep: " + ex3.Message);
+			}
 		}
 		if (Time.time - _lastDiag > 2f)
 		{
@@ -1280,6 +2066,49 @@ public static class NetherBuffPicker
 			Plugin.LogBoth($"[Buff] active thumbnails ({list2.Count}): {string.Join(" | ", list2)}");
 		}
 		return list;
+	}
+
+	private static bool ReadActiveFlag(AbyssCodeThumbnail thumb, string field)
+	{
+		try
+		{
+			object obj = ReadMember(thumb, field);
+			GameObject val = (GameObject)((obj is GameObject) ? obj : null);
+			return (Object)val != (Object)null && val.activeInHierarchy;
+		}
+		catch
+		{
+			return false;
+		}
+	}
+
+	private static bool ReadDetailNewExists(AbyssCodeSelectPopup.AbyssCodeDetailViewWithNew detail)
+	{
+		try
+		{
+			return detail != null && (Object)detail._new != (Object)null;
+		}
+		catch
+		{
+			return false;
+		}
+	}
+
+	private static bool ReadDetailNewActive(AbyssCodeSelectPopup.AbyssCodeDetailViewWithNew detail)
+	{
+		try
+		{
+			if (detail == null)
+			{
+				return false;
+			}
+			GameObject val = detail._new;
+			return (Object)val != (Object)null && (val.activeSelf || val.activeInHierarchy);
+		}
+		catch
+		{
+			return false;
+		}
 	}
 
 	private static int[] ReadCategoryCounts(out string source)

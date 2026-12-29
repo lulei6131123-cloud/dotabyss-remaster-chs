@@ -36,6 +36,8 @@ public static class NetherRoute
 		public long[] OwnedCodeIds = Array.Empty<long>();
 
 		public string OverlayText = "";
+
+		public int DifficultyLevel;
 	}
 
 	public static bool OverlayEnabled = true;
@@ -259,6 +261,37 @@ public static class NetherRoute
 		{
 			_activeNetherId = netherId;
 		}
+	}
+
+	public static int ActiveDifficultyLevel => GetActiveDifficulty(_activeNetherId);
+
+	public static void SetActiveDifficulty(int netherId, int difficulty)
+	{
+		if (difficulty < 0)
+		{
+			difficulty = 0;
+		}
+		NetherMapBucket netherBucket = GetBucketForRead(netherId);
+		if (netherBucket != null)
+		{
+			netherBucket.DifficultyLevel = difficulty;
+			if (netherId == 2 && !string.IsNullOrEmpty(netherBucket.OverlayText))
+			{
+				string overlayText = netherBucket.OverlayText;
+				if (overlayText.StartsWith("深渊-禁踏领域", StringComparison.Ordinal))
+				{
+					string title = ((difficulty > 0) ? ("深渊-禁踏领域 (难度" + difficulty + ") · 最多强敌路线") : "深渊-禁踏领域 · 最多强敌路线");
+					int firstLineEnd = overlayText.IndexOf('\n');
+					netherBucket.OverlayText = ((firstLineEnd >= 0) ? (title + overlayText.Substring(firstLineEnd)) : title);
+				}
+			}
+		}
+	}
+
+	public static int GetActiveDifficulty(int netherId = 0)
+	{
+		NetherMapBucket netherBucket = GetBucketForRead(ResolveNether(netherId));
+		return netherBucket?.DifficultyLevel ?? 0;
 	}
 
 	public static NetherDomainProfile GetProfile(int netherId = 0)
@@ -623,6 +656,14 @@ public static class NetherRoute
 			}
 			SetActiveNether(mapNetherId);
 			LastNetherId = mapNetherId;
+			if (dictionary4 != null)
+			{
+				long numDiff = AsLong(dictionary4, "difficulty_level");
+				if (numDiff > 0)
+				{
+					SetActiveDifficulty(mapNetherId, (int)numDiff);
+				}
+			}
 			NetherDomainProfile netherProfile = _config?.GetNetherProfile(mapNetherId);
 			HashSet<int> hashSet = ((netherProfile != null) ? new HashSet<int>(netherProfile.StrongFloorTypes) : new HashSet<int>(_targetTypes));
 			HashSet<int> hashSet2 = ((netherProfile != null) ? new HashSet<int>(netherProfile.SecondaryFloorTypes) : new HashSet<int>(_secondaryTypes));
@@ -891,7 +932,7 @@ public static class NetherRoute
 			}
 		}
 		StringBuilder stringBuilder = new StringBuilder();
-		stringBuilder.Append((bucket.NetherId == 2) ? "深渊-禁踏领域 · 最多强敌路线\n" : "深渊 · 最多强敌路线\n");
+		stringBuilder.Append((bucket.NetherId == 2) ? ((bucket.DifficultyLevel > 0) ? ("深渊-禁踏领域 (难度" + bucket.DifficultyLevel + ") · 最多强敌路线\n") : "深渊-禁踏领域 · 最多强敌路线\n") : "深渊 · 最多强敌路线\n");
 		StringBuilder stringBuilder2 = stringBuilder;
 		StringBuilder stringBuilder3 = stringBuilder2;
 		StringBuilder.AppendInterpolatedStringHandler handler = new StringBuilder.AppendInterpolatedStringHandler(4, 1, stringBuilder2);

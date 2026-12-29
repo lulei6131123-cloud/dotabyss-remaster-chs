@@ -1,8 +1,8 @@
-# DotAbyss Remaster v1.6.7（简体中文合并版）
+# DotAbyss Remaster v1.6.8（简体中文合并版）
 
-> **普通玩家请直接前往仓库右侧 [Releases](https://github.com/lulei6131123-cloud/dotabyss-remaster-chs/releases) 页面下载最新的 `DotAbyss-Remaster-v1.6.7-CHS.7z` 完整懒人整合包，解压覆盖到游戏根目录即玩，无需下载或编译本仓库源码。**
+> **普通玩家请直接前往仓库右侧 [Releases](https://github.com/lulei6131123-cloud/dotabyss-remaster-chs/releases) 页面下载最新的 `DotAbyss-Remaster-v1.6.8-CHS.7z` 完整懒人整合包，解压覆盖到游戏根目录即玩，无需下载或编译本仓库源码。**
 
-该 1.6.7 mod 是由本人 lulei6131123-cloud 参考之前 s88037zz 的 v1.2.0 PC端 dotabyss 汉化 mod 和 DotGoodGirl114514 的 Dot Abyss Remaster (v1.6.4) 进行整合与升级的合并版本（仅支持 DMM PC-X 版，禁止商用，仅供技术学习与交流）。
+该 1.6.8 mod 是由本人 lulei6131123-cloud 参考之前 s88037zz 的 v1.2.0 PC端 dotabyss 汉化 mod 和 DotGoodGirl114514 的 Dot Abyss Remaster (v1.6.4) 进行整合与升级的合并版本（仅支持 DMM PC-X 版，禁止商用，仅供技术学习与交流）。
 
 自 v1.6.6 版本起，本合并版 MOD 由 lulei6131123-cloud 与猫猫（AI 协作助手）共同维护升级。
 
@@ -35,7 +35,7 @@
 - 本安装包已内置离线简中翻译缓存，解压后无需联网/无需挂代理即可直接显示中文。
 - 若后续游戏更新了新剧情/新活动文本，可在关闭游戏后双击运行游戏根目录下的「一键检查并更新Yaku翻译.bat」，即可自动检测本地词库是否与 Yaku 在线翻译源对齐，并一键下载最新汉化到本地缓存。
 
-### 如何关闭汉化（仅使用日文原版 + 1.6.7 自动化/Reroll 功能）
+### 如何关闭汉化（仅使用日文原版 + 1.6.8 自动化/Reroll 功能）
 
 如果你不需要游戏汉化、习惯游玩日文原版：
 
@@ -58,7 +58,7 @@
 
 解压至游戏根目录（`dotabyss_x_cl`）后，各新增项说明如下：
 
-- `BepInEx\plugins\AbyssSniff\AbyssSniff.dll`：1.6.7 核心自动化与掉落 Reroll 插件本体
+- `BepInEx\plugins\AbyssSniff\AbyssSniff.dll`：1.6.8 核心自动化与掉落 Reroll 插件本体
 - `BepInEx\plugins\AbyssSniff\reroll_config.json`：深渊 / 深渊-禁踏领域 / 灾厄 / 蓝水晶等详细 Reroll 规则配置文件（修改方法详见 [`docs/深渊reroll修改教程.md`](docs/深渊reroll修改教程.md)；整合包内为 `深渊reroll修改教程.txt`）
 - `BepInEx\plugins\AbyssSniff\data\`：保存右上角开关状态（`reroll_toggles.txt`）与探索掉落筛选状态（`exploration_filter.txt`）
 - `BepInEx\plugins\AbyssMod\AbyssMod.dll`：v1.2.0 游戏文本与剧情汉化插件本体
@@ -155,6 +155,12 @@
 详细规则字段、修改示例与注意事项请阅读 [`docs/深渊reroll修改教程.md`](docs/深渊reroll修改教程.md)。
 
 ## 更新日志
+
+### v1.6.8
+
+- 右上角 `F6` 面板第 6 行原位将已废弃的「代码紫优先」替换为「自动寻路」开关（默认开启并持久化；旧配置 `codepurplefirst=True` 自动忽略）；关闭后不再自动移动格子、可人工手动走路，`F3` 浮窗与战斗 Reroll / 代码自动选卡重掷照常运行；
+- 新增禁踏领域多难度兼容与「选择难度」防抢点保护：默认（`preferred_difficulty = 0`）在选难度界面暂停自动点击等待玩家手选难度；实时追踪难度并在 `F3` 浮窗显示 `深渊-禁踏领域 (难度2) · 最多强敌路线`，规则支持 `difficulties` / `difficulty_min` / `difficulty_max`（默认空/0 通配全难度）；
+- 深渊代码（Abyss Code）升级为四阶段状态机：未满 5 净蓝有蓝拿蓝、无蓝自动点「重掷」（含动画锁与防连点超时保护，耗尽兜底红/黄），满 5 净蓝后按 `蓝 > 红=黄` 省下重掷，普通深渊满槽直接「不领取」，禁踏深渊满槽 `10/10` 搜寻非紫可升级卡原地升级（无卡继续重掷至 `0` 后「不领取」），全程彻底禁取紫卡。
 
 ### v1.6.7
 

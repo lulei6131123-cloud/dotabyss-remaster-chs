@@ -139,6 +139,18 @@ public class AutoPlayer : MonoBehaviour
 
 	private string _pendingKey;
 
+	private static float _lastDifficultyGuardLog;
+
+	private static float _lastDifficultyAutoSelectAt;
+
+	private static readonly string[] DifficultySelectTexts = new string[2] { "选择难度", "難易度を選択" };
+
+	private static PropertyInfo _floorSelectNetherTypeProp;
+
+	private static FieldInfo _floorSelectNetherTypeField;
+
+	private static bool _floorSelectNetherTypeResolved;
+
 	private float _pendingSince;
 
 	private float _lastActivity;
@@ -432,6 +444,16 @@ public class AutoPlayer : MonoBehaviour
 		{
 			return;
 		}
+		if (IsDifficultySelectWaitingForPlayer(out string difficultyGuardNote))
+		{
+			_pendingKey = null;
+			if (Time.time - _lastDifficultyGuardLog >= 5f)
+			{
+				_lastDifficultyGuardLog = Time.time;
+				Plugin.WarnBoth("[AutoPlay] 选择难度界面 detected — " + difficultyGuardNote);
+			}
+			return;
+		}
 		if (_disasterSeqActive)
 		{
 			HandleDisasterSequence();
@@ -666,6 +688,192 @@ public class AutoPlayer : MonoBehaviour
 					_globalCooldown = ((Time.time < _slowUntil) ? _errorSlowClickSec : 0.6f);
 				}
 			}
+		}
+	}
+
+	private static bool IsDifficultySelectWaitingForPlayer(out string guardNote)
+	{
+		guardNote = "waiting for player manual difficulty selection (preferred_difficulty<=0), auto-click suppressed.";
+		try
+		{
+			if (IsBattleUiLive() || (Object)DropAnalyzer.FindNetherSubViewController() != (Object)null)
+			{
+				return false;
+			}
+			NetherDomainProfile nether2Profile = NetherRoute.GetProfile(2);
+			int preferredDiff = nether2Profile?.PreferredDifficulty ?? 0;
+			bool probeFailed;
+			Project.Nether.Party.FloorLevelSelect.SubViewController activeSub = FindActiveNether2FloorLevelSelect(out probeFailed);
+			if ((Object)activeSub == (Object)null)
+			{
+				if (probeFailed && NetherRoute.ActiveNetherId != 1 && ScreenHasText(DifficultySelectTexts))
+				{
+					return preferredDiff <= 0;
+				}
+				return false;
+			}
+			if (preferredDiff <= 0)
+			{
+				return true;
+			}
+			if (TryEnsurePreferredDifficultySelected(activeSub, preferredDiff, out guardNote))
+			{
+				return false;
+			}
+			return true;
+		}
+		catch (Exception ex)
+		{
+			Plugin.ErrorBoth("[AutoPlay] difficulty-select guard failed: " + ex.Message);
+		}
+		return false;
+	}
+
+	private static Project.Nether.Party.FloorLevelSelect.SubViewController FindActiveNether2FloorLevelSelect(out bool probeFailed)
+	{
+		probeFailed = false;
+		try
+		{
+			Il2CppReferenceArray<Object> val = HookProfiler.Sweep(Il2CppType.Of<Project.Nether.Party.FloorLevelSelect.SubViewController>());
+			if (val == null)
+			{
+				return null;
+			}
+			int length = ((Il2CppArrayBase<Object>)(object)val).Length;
+			for (int i = 0; i < length; i++)
+			{
+				Project.Nether.Party.FloorLevelSelect.SubViewController val2;
+				try
+				{
+					val2 = ((Il2CppObjectBase)((Il2CppArrayBase<Object>)(object)val)[i]).TryCast<Project.Nether.Party.FloorLevelSelect.SubViewController>();
+				}
+				catch
+				{
+					continue;
+				}
+				if ((Object)val2 == (Object)null)
+				{
+					continue;
+				}
+				try
+				{
+					GameObject gameObject = ((Component)val2).gameObject;
+					if ((Object)gameObject != (Object)null && gameObject.activeInHierarchy)
+					{
+						if (IsNether1FloorSelect(val2))
+						{
+							continue;
+						}
+						Project.AppButton confirmBtn = val2._confirmButton;
+						if ((Object)confirmBtn != (Object)null && ((Object)((Component)confirmBtn).gameObject == (Object)null || !((Component)confirmBtn).gameObject.activeInHierarchy))
+						{
+							continue;
+						}
+						return val2;
+					}
+				}
+				catch
+				{
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			probeFailed = true;
+			Plugin.ErrorBoth("[AutoPlay] FloorLevelSelect probe failed: " + ex.Message);
+		}
+		return null;
+	}
+
+	private static bool TryEnsurePreferredDifficultySelected(Project.Nether.Party.FloorLevelSelect.SubViewController sub, int targetDifficulty, out string note)
+	{
+		note = $"preferred_difficulty={targetDifficulty} not selectable yet — auto-click suppressed.";
+		try
+		{
+			Il2CppReferenceArray<Project.Nether.Party.FloorLevelSelect.NetherDifficultyPanelViewModel> models = sub._difficultyPanelModels;
+			if (models == null || ((Il2CppArrayBase<Project.Nether.Party.FloorLevelSelect.NetherDifficultyPanelViewModel>)(object)models).Length == 0)
+			{
+				note = $"preferred_difficulty={targetDifficulty} waiting for _difficultyPanelModels initialization.";
+				return false;
+			}
+			int targetIndex = -1;
+			int count = ((Il2CppArrayBase<Project.Nether.Party.FloorLevelSelect.NetherDifficultyPanelViewModel>)(object)models).Length;
+			for (int i = 0; i < count; i++)
+			{
+				Project.Nether.Party.FloorLevelSelect.NetherDifficultyPanelViewModel m = ((Il2CppArrayBase<Project.Nether.Party.FloorLevelSelect.NetherDifficultyPanelViewModel>)(object)models)[i];
+				if (m != null && m.DifficultyLevel == targetDifficulty)
+				{
+					if (!m.IsSelectable)
+					{
+						note = $"preferred_difficulty={targetDifficulty} is locked/unselectable — suppressing confirm so player can choose manually.";
+						return false;
+					}
+					targetIndex = i;
+					break;
+				}
+			}
+			if (targetIndex < 0)
+			{
+				note = $"preferred_difficulty={targetDifficulty} not found in panel models — suppressing confirm so player can choose manually.";
+				return false;
+			}
+			if (sub._selectedDifficultyIndex == targetIndex)
+			{
+				return true;
+			}
+			if (Time.time - _lastDifficultyAutoSelectAt >= 0.8f)
+			{
+				_lastDifficultyAutoSelectAt = Time.time;
+				int perPage = 2;
+				try
+				{
+					if (sub._difficultyViews != null && ((Il2CppArrayBase<Project.Nether.Party.FloorLevelSelect.NetherDifficultyPanelView>)(object)sub._difficultyViews).Length > 0)
+					{
+						perPage = ((Il2CppArrayBase<Project.Nether.Party.FloorLevelSelect.NetherDifficultyPanelView>)(object)sub._difficultyViews).Length;
+					}
+				}
+				catch
+				{
+				}
+				int targetPage = targetIndex / perPage;
+				int panelIndex = targetIndex % perPage;
+				if (sub._difficultyPageIndex != targetPage)
+				{
+					sub.OnDifficultyPageChanged(targetPage);
+				}
+				sub.OnDifficultyPanelSelected(panelIndex);
+				Plugin.WarnBoth($"[AutoPlay] auto-selecting preferred_difficulty={targetDifficulty} (idx={targetIndex}, page={targetPage}, panel={panelIndex}) — verifying before confirm.");
+			}
+			note = $"switching to preferred_difficulty={targetDifficulty}...";
+			return false;
+		}
+		catch (Exception ex)
+		{
+			note = $"preferred_difficulty={targetDifficulty} auto-select error ({ex.Message}) — suppressing confirm.";
+			return false;
+		}
+	}
+
+	private static bool IsNether1FloorSelect(Project.Nether.Party.FloorLevelSelect.SubViewController sub)
+	{
+		try
+		{
+			if (!_floorSelectNetherTypeResolved)
+			{
+				_floorSelectNetherTypeResolved = true;
+				Type type = typeof(Project.Nether.Party.FloorLevelSelect.SubViewController);
+				_floorSelectNetherTypeProp = type.GetProperty("_netherType", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+				if (_floorSelectNetherTypeProp == null)
+				{
+					_floorSelectNetherTypeField = type.GetField("_netherType", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+				}
+			}
+			object obj = ((_floorSelectNetherTypeProp != null) ? _floorSelectNetherTypeProp.GetValue(sub) : _floorSelectNetherTypeField?.GetValue(sub));
+			return obj != null && Convert.ToInt32(obj) == 1;
+		}
+		catch
+		{
+			return false;
 		}
 	}
 

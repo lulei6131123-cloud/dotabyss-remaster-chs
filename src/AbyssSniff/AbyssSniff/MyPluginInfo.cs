@@ -6,5 +6,5 @@ public static class MyPluginInfo
 
 	public const string PLUGIN_NAME = "AbyssSniff";
 
-	public const string PLUGIN_VERSION = "1.6.7";
+	public const string PLUGIN_VERSION = "1.6.8";
 }

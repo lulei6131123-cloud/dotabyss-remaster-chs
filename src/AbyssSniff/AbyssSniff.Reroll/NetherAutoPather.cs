@@ -51,6 +51,12 @@ public sealed class NetherAutoPather : MonoBehaviour
 
 	private static bool _floorReadLogged;
 
+	private static FieldInfo _difficultyField;
+
+	private static PropertyInfo _difficultyProp;
+
+	private static bool _difficultyResolved;
+
 	private static string LastNeighborDump = "";
 
 	public static bool Enabled { get; set; }
@@ -182,6 +188,11 @@ public sealed class NetherAutoPather : MonoBehaviour
 				{
 					NetherRoute.SetCurrentErosion(liveErosion);
 				}
+				int liveDifficulty = TryReadDifficulty(netherModel);
+				if (liveDifficulty > 0)
+				{
+					NetherRoute.SetActiveDifficulty(liveNetherId, liveDifficulty);
+				}
 			}
 			catch (Exception ex)
 			{
@@ -236,6 +247,15 @@ public sealed class NetherAutoPather : MonoBehaviour
 			Plugin.LogBoth($"[AutoPath] arrived L{floorLevel_k__BackingField} idx{floorIndex_k__BackingField} ({NetherRoute.TypeName(num)}), status={statusInt}.");
 		}
 		bool flag2 = statusInt == 2 || statusInt == 3;
+		if (!RerollToggles.AutoPath)
+		{
+			if (flag)
+			{
+				_lastLog = time;
+				Plugin.LogBoth($"[AutoPath] heartbeat: AutoPath OFF — passive only L{floorLevel_k__BackingField} idx{floorIndex_k__BackingField} (F3 route overlay keeps updating), no auto move.");
+			}
+			return;
+		}
 		var (num2, num3, flag3) = PickNextNeighbor(val2);
 		if (flag)
 		{
@@ -373,6 +393,31 @@ public sealed class NetherAutoPather : MonoBehaviour
 		{
 			Plugin.ErrorBoth("[AutoPath] GetNetherModel: " + ex.Message);
 			return null;
+		}
+	}
+
+	private static int TryReadDifficulty(NetherModel model)
+	{
+		try
+		{
+			if (!_difficultyResolved)
+			{
+				_difficultyResolved = true;
+				Type type = ((object)model).GetType();
+				_difficultyProp = typeof(NetherModel).GetProperty("_DifficultyLevel_k__BackingField", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) ?? type.GetProperty("_DifficultyLevel_k__BackingField", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) ?? typeof(NetherModel).GetProperty("DifficultyLevel", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) ?? type.GetProperty("DifficultyLevel", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+				if (_difficultyProp == null)
+				{
+					_difficultyField = typeof(NetherModel).GetField("_DifficultyLevel_k__BackingField", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) ?? type.GetField("_DifficultyLevel_k__BackingField", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+				}
+				Plugin.LogBoth("[AutoPath] _DifficultyLevel accessor: " + ((_difficultyProp != null) ? ("property " + _difficultyProp.Name) : ((_difficultyField != null) ? ("field " + _difficultyField.Name) : "NOT FOUND (difficulty falls back to NetherRoute)")));
+			}
+			object obj = ((_difficultyProp != null) ? _difficultyProp.GetValue(model) : _difficultyField?.GetValue(model));
+			return (obj is int num) ? num : 0;
+		}
+		catch (Exception ex)
+		{
+			Plugin.ErrorBoth("[AutoPath] TryReadDifficulty: " + ex.Message);
+			return 0;
 		}
 	}
 

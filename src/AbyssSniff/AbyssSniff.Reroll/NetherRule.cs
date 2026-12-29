@@ -6,6 +6,12 @@ public class NetherRule
 {
 	public List<int> nether_ids { get; set; } = new List<int>();
 
+	public List<int> difficulties { get; set; } = new List<int>();
+
+	public int difficulty_min { get; set; } = 0;
+
+	public int difficulty_max { get; set; } = 0;
+
 
 	public int floor_min { get; set; }
 

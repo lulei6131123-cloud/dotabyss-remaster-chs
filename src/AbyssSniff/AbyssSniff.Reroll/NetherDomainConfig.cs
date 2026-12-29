@@ -6,6 +6,8 @@ public sealed class Nether2Config
 {
 	public bool enabled_default { get; set; } = true;
 
+	public int preferred_difficulty { get; set; } = 0;
+
 	public int min_reroll_floor { get; set; } = 0;
 
 	public List<int> reroll_only_floor_types { get; set; } = new List<int> { 3, 2 };
@@ -108,7 +110,9 @@ public sealed class NetherDomainProfile
 
 	public IReadOnlyList<NetherRule> Rules { get; }
 
-	private NetherDomainProfile(int netherId, bool enabledDefault, int minRerollFloor, IReadOnlyList<int> rerollOnlyFloorTypes, int goldMinRarity, int redMinRarity, bool autopathEnabled, IReadOnlyList<int> strongFloorTypes, IReadOnlyList<int> secondaryFloorTypes, string autobuffMode, int safeCodeCap, int purpleFirstErosionLimit, bool buffAllowCode140024, IReadOnlyList<int> blockedCodeIds, int checkpointOverrideFloor, IReadOnlyList<NetherRule> rules)
+	public int PreferredDifficulty { get; }
+
+	private NetherDomainProfile(int netherId, bool enabledDefault, int minRerollFloor, IReadOnlyList<int> rerollOnlyFloorTypes, int goldMinRarity, int redMinRarity, bool autopathEnabled, IReadOnlyList<int> strongFloorTypes, IReadOnlyList<int> secondaryFloorTypes, string autobuffMode, int safeCodeCap, int purpleFirstErosionLimit, bool buffAllowCode140024, IReadOnlyList<int> blockedCodeIds, int checkpointOverrideFloor, IReadOnlyList<NetherRule> rules, int preferredDifficulty)
 	{
 		NetherId = netherId;
 		EnabledDefault = enabledDefault;
@@ -126,15 +130,16 @@ public sealed class NetherDomainProfile
 		BlockedCodeIds = blockedCodeIds ?? System.Array.Empty<int>();
 		CheckpointOverrideFloor = checkpointOverrideFloor;
 		Rules = rules ?? System.Array.Empty<NetherRule>();
+		PreferredDifficulty = preferredDifficulty;
 	}
 
 	internal static NetherDomainProfile FromNether1(RerollConfig config)
 	{
-		return new NetherDomainProfile(1, true, config.nether_min_reroll_floor, config.nether_reroll_only_floor_types, config.nether_gold_min_rarity, config.nether_red_min_rarity, config.nether_autopath_enabled, config.nether_strong_floor_types, config.nether_secondary_floor_types, config.nether_autobuff_mode, config.nether_safe_code_cap, config.nether_buff_purple_first_until_erosion, false, config.nether_buff_block_code_ids, config.nether_checkpoint_override_floor, config.nether_rules);
+		return new NetherDomainProfile(1, true, config.nether_min_reroll_floor, config.nether_reroll_only_floor_types, config.nether_gold_min_rarity, config.nether_red_min_rarity, config.nether_autopath_enabled, config.nether_strong_floor_types, config.nether_secondary_floor_types, config.nether_autobuff_mode, config.nether_safe_code_cap, config.nether_buff_purple_first_until_erosion, false, config.nether_buff_block_code_ids, config.nether_checkpoint_override_floor, config.nether_rules, 0);
 	}
 
 	internal static NetherDomainProfile FromNether2(Nether2Config config)
 	{
-		return new NetherDomainProfile(2, config.enabled_default, config.min_reroll_floor, config.reroll_only_floor_types, config.gold_min_rarity, config.red_min_rarity, config.autopath_enabled, config.strong_floor_types, config.secondary_floor_types, config.autobuff_mode, config.safe_code_cap, config.buff_purple_first_until_erosion, config.buff_allow_code_140024, config.buff_block_code_ids, config.checkpoint_override_floor, config.rules);
+		return new NetherDomainProfile(2, config.enabled_default, config.min_reroll_floor, config.reroll_only_floor_types, config.gold_min_rarity, config.red_min_rarity, config.autopath_enabled, config.strong_floor_types, config.secondary_floor_types, config.autobuff_mode, config.safe_code_cap, config.buff_purple_first_until_erosion, config.buff_allow_code_140024, config.buff_block_code_ids, config.checkpoint_override_floor, config.rules, config.preferred_difficulty);
 	}
 }
