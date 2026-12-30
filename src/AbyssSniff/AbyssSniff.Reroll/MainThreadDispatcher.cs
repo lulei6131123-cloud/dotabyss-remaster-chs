@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using AbyssSniff.Patches;
 using Il2CppInterop.Runtime.Injection;
@@ -9,15 +11,42 @@ namespace AbyssSniff.Reroll;
 
 public class MainThreadDispatcher : MonoBehaviour
 {
+	public enum Slot
+	{
+		SceneTransition,
+		Disaster,
+		ExplorationDefeat,
+		NetherMove
+	}
+
+	private sealed class ScheduledEntry
+	{
+		public Slot Slot;
+
+		public Action Callback;
+
+		public double DueAtMono;
+
+		public long Generation;
+	}
+
 	private static MainThreadDispatcher _instance;
 
-	private static Action _pendingAction;
+	private static readonly object SlotSync = new object();
 
-	private float _pendingDelay;
+	private static readonly Dictionary<Slot, ScheduledEntry> _slots = new Dictionary<Slot, ScheduledEntry>();
 
-	private float _timer;
+	private static readonly Slot[] AllSlots = new Slot[4]
+	{
+		Slot.SceneTransition,
+		Slot.Disaster,
+		Slot.ExplorationDefeat,
+		Slot.NetherMove
+	};
 
-	private bool _waiting;
+	private static long _generation = 1;
+
+	private static Func<double> _clockOverride;
 
 	private static readonly string BailMarker = Plugin.DataPath("BAIL_BATTLE");
 
@@ -31,6 +60,24 @@ public class MainThreadDispatcher : MonoBehaviour
 
 	private float _bailPollTimer;
 
+	public static double MonotonicSeconds => (_clockOverride != null) ? _clockOverride() : ((double)Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency);
+
+	public static long CurrentGeneration
+	{
+		get
+		{
+			lock (SlotSync)
+			{
+				return _generation;
+			}
+		}
+	}
+
+	public static void SetClockForTest(Func<double> clockOverride)
+	{
+		_clockOverride = clockOverride;
+	}
+
 	public MainThreadDispatcher(IntPtr ptr)
 		: base(ptr)
 	{
@@ -41,8 +88,8 @@ public class MainThreadDispatcher : MonoBehaviour
 		//IL_0005: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0010: Expected O, but got Unknown
 		//IL_001c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0021: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0027: Expected O, but got Unknown
+		//IL_0021: Expected O, but got Unknown
+		//IL_0027: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0027: Unknown result type (might be due to invalid IL or missing references)
 		if (!((Object)_instance != (Object)null))
 		{
@@ -57,20 +104,113 @@ public class MainThreadDispatcher : MonoBehaviour
 
 	public static void ScheduleOnMainThread(Action action, float delaySec)
 	{
-		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0016: Expected O, but got Unknown
-		_pendingAction = action;
-		if ((Object)_instance != (Object)null)
+		ScheduleOnMainThread(Slot.SceneTransition, action, delaySec);
+	}
+
+	public static void ScheduleOnMainThread(Slot slot, Action action, float delaySec)
+	{
+		if (action == null)
 		{
-			_instance._pendingDelay = delaySec;
-			_instance._timer = 0f;
-			_instance._waiting = true;
-			Plugin.LogBoth($"[Dispatcher] Scheduled action with {delaySec}s delay.");
+			return;
+		}
+		double dueAt = MonotonicSeconds + Math.Max(0.0, delaySec);
+		long gen;
+		lock (SlotSync)
+		{
+			gen = _generation;
+			_slots[slot] = new ScheduledEntry
+			{
+				Slot = slot,
+				Callback = action,
+				DueAtMono = dueAt,
+				Generation = gen
+			};
+		}
+		if (!System.Object.ReferenceEquals(_instance, null))
+		{
+			Plugin.LogBoth($"[Dispatcher] Scheduled action with {delaySec}s delay (slot={slot}, gen={gen}).");
 		}
 		else
 		{
-			Plugin.ErrorBoth("[Dispatcher] No instance! Cannot schedule.");
+			Plugin.LogBoth($"[Dispatcher] No instance yet — slot {slot} stored for pump (delay={delaySec}s, gen={gen}).");
 		}
+	}
+
+	public static long InvalidateAllScheduled(string reason)
+	{
+		long gen;
+		int cleared;
+		lock (SlotSync)
+		{
+			_generation++;
+			gen = _generation;
+			cleared = _slots.Count;
+			_slots.Clear();
+		}
+		Plugin.WarnBoth($"[Dispatcher] InvalidateAllScheduled ({reason}) — generation={gen}, cleared={cleared}; queued actions are now stale.");
+		return gen;
+	}
+
+	public static void CancelSlot(Slot slot, string reason = null)
+	{
+		bool removed;
+		lock (SlotSync)
+		{
+			removed = _slots.Remove(slot);
+		}
+		if (removed)
+		{
+			if (!string.IsNullOrEmpty(reason))
+			{
+				Plugin.WarnBoth($"[Dispatcher] CancelSlot({slot}) — {reason}");
+			}
+			else
+			{
+				Plugin.LogBoth($"[Dispatcher] CancelSlot({slot}) — cleared.");
+			}
+		}
+	}
+
+	public static int PumpDueActions()
+	{
+		List<ScheduledEntry> due = new List<ScheduledEntry>();
+		lock (SlotSync)
+		{
+			double now = MonotonicSeconds;
+			List<Slot> dueSlots = new List<Slot>();
+			foreach (Slot slot in AllSlots)
+			{
+				if (_slots.TryGetValue(slot, out var entry) && now >= entry.DueAtMono)
+				{
+					dueSlots.Add(slot);
+					due.Add(entry);
+				}
+			}
+			foreach (Slot item in dueSlots)
+			{
+				_slots.Remove(item);
+			}
+		}
+		int executed = 0;
+		foreach (ScheduledEntry item2 in due)
+		{
+			if (item2.Generation != CurrentGeneration)
+			{
+				Plugin.LogBoth($"[Dispatcher] Discarding stale action (slot={item2.Slot}, gen={item2.Generation}, current={CurrentGeneration}).");
+				continue;
+			}
+			Plugin.LogBoth($"[Dispatcher] Executing scheduled action on main thread (slot={item2.Slot}).");
+			try
+			{
+				item2.Callback();
+				executed++;
+			}
+			catch (Exception value)
+			{
+				Plugin.ErrorBoth($"[Dispatcher] Action failed (slot={item2.Slot}): {value}");
+			}
+		}
+		return executed;
 	}
 
 	private void OnGUI()
@@ -234,30 +374,6 @@ public class MainThreadDispatcher : MonoBehaviour
 				Plugin.ErrorBoth("[Bail] marker poll failed: " + ex.Message);
 			}
 		}
-		if (!_waiting)
-		{
-			return;
-		}
-		_timer += Time.deltaTime;
-		if (_timer < _pendingDelay)
-		{
-			return;
-		}
-		_waiting = false;
-		Action pendingAction = _pendingAction;
-		_pendingAction = null;
-		if (pendingAction == null)
-		{
-			return;
-		}
-		Plugin.LogBoth("[Dispatcher] Executing scheduled action on main thread.");
-		try
-		{
-			pendingAction();
-		}
-		catch (Exception value)
-		{
-			Plugin.ErrorBoth($"[Dispatcher] Action failed: {value}");
-		}
+		PumpDueActions();
 	}
 }

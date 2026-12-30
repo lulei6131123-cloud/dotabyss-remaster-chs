@@ -973,11 +973,12 @@ public static class ApiSniffPatch
 		{
 			return null;
 		}
-		string text = DropAnalyzer.ForgeDropItems ?? "";
-		string text2 = DropAnalyzer.ForgeDestroyedEnemies ?? "";
+		if (!DropAnalyzer.TryConsumeValidForge(out var text, out var text2))
+		{
+			return null;
+		}
 		string input = Regex.Replace(@string, "\"drop_items\"\\s*:\\s*\\[[^\\]]*\\]", "\"drop_items\":[" + text + "]");
 		input = Regex.Replace(input, "\"destroyed_enemies\"\\s*:\\s*\\[[^\\]]*\\]", "\"destroyed_enemies\":[" + text2 + "]");
-		DropAnalyzer.ForgePendingClear = false;
 		Plugin.WarnBoth("*** CLEAR FORGE: full-win result substituted into exploration clear.\n    OLD: " + Truncate(@string, 240) + "\n    NEW: " + Truncate(input, 240));
 		return Encoding.UTF8.GetBytes(input);
 	}

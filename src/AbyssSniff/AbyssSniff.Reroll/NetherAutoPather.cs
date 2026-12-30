@@ -33,9 +33,13 @@ public sealed class NetherAutoPather : MonoBehaviour
 
 	private float _arrivedAt = -1f;
 
-	private int _moveLevel = -1;
+	private static int _moveLevel = -1;
 
-	private int _moveIndex = -1;
+	private static int _moveIndex = -1;
+
+	private static int _moveAttempts;
+
+	private static double _moveBackoffUntilMono;
 
 	private float _lastMoveTime = -1f;
 
@@ -106,6 +110,38 @@ public sealed class NetherAutoPather : MonoBehaviour
 		Plugin.LogBoth($"[AutoPath] re-entry cooldown armed for {Math.Max(0f, seconds):0.0}s.");
 	}
 
+	public static bool TryConsumeMoveBudget(int targetLv, int targetIx, double nowMono, ref int trackedLv, ref int trackedIx, ref int attempts, ref double backoffUntilMono)
+	{
+		if (trackedLv != targetLv || trackedIx != targetIx)
+		{
+			trackedLv = targetLv;
+			trackedIx = targetIx;
+			attempts = 0;
+			backoffUntilMono = 0.0;
+		}
+		if (nowMono < backoffUntilMono)
+		{
+			return false;
+		}
+		if (attempts >= 3)
+		{
+			backoffUntilMono = nowMono + 30.0;
+			attempts = 0;
+			Plugin.WarnBoth($"[AutoPath] move budget exhausted for L{targetLv} idx{targetIx} — backing off 30s before probing again.");
+			return false;
+		}
+		attempts++;
+		return true;
+	}
+
+	public static void ResetMoveState()
+	{
+		_moveLevel = -1;
+		_moveIndex = -1;
+		_moveAttempts = 0;
+		_moveBackoffUntilMono = 0.0;
+	}
+
 	private void Update()
 	{
 		if (!Enabled || !RerollToggles.Master)
@@ -135,6 +171,7 @@ public sealed class NetherAutoPather : MonoBehaviour
 		//IL_0160: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0167: Expected I4, but got Unknown
 		float time = Time.time;
+		double nowMono = MainThreadDispatcher.MonotonicSeconds;
 		bool flag = time - _lastLog >= 3f;
 		if (time < _suppressUntil)
 		{
@@ -230,6 +267,19 @@ public sealed class NetherAutoPather : MonoBehaviour
 			}
 			return;
 		}
+		if (!DropAnalyzer.IsNetherTransitionPendingActive && !DropAnalyzer.IsReloadInFlightActive && (AutoPlayer.WaitingForResume || !DropAnalyzer.IsEvaluateGateOpen))
+		{
+			DropAnalyzer.ConfirmActiveGameplayLanding("NetherAutoPather live floor map", isNetherFloorMap: true);
+		}
+		if (DropAnalyzer.IsSceneTransitionBusy)
+		{
+			if (flag)
+			{
+				_lastLog = time;
+				Plugin.LogBoth("[AutoPath] heartbeat: scene transition / landing gate busy — holding move.");
+			}
+			return;
+		}
 		int floorLevel_k__BackingField = val2._FloorLevel_k__BackingField;
 		int floorIndex_k__BackingField = val2._FloorIndex_k__BackingField;
 		int num = (int)val2._FloorType_k__BackingField;
@@ -244,6 +294,8 @@ public sealed class NetherAutoPather : MonoBehaviour
 			_curIndex = floorIndex_k__BackingField;
 			_arrivedAt = time;
 			_moveLevel = (_moveIndex = -1);
+			_moveAttempts = 0;
+			_moveBackoffUntilMono = 0.0;
 			Plugin.LogBoth($"[AutoPath] arrived L{floorLevel_k__BackingField} idx{floorIndex_k__BackingField} ({NetherRoute.TypeName(num)}), status={statusInt}.");
 		}
 		bool flag2 = statusInt == 2 || statusInt == 3;
@@ -263,13 +315,14 @@ public sealed class NetherAutoPather : MonoBehaviour
 			string value = ((!flag3) ? "no next on route (at exit / off-route / route empty)" : ((!flag2) ? $"waiting (status={statusInt}, not Play/Wait)" : ((time - _arrivedAt < _settleSec) ? $"settling ({time - _arrivedAt:0.0}/{_settleSec:0.0}s)" : ((num2 == _moveLevel && num3 == _moveIndex && time - _lastMoveTime < 6f) ? $"move to L{num2}idx{num3} issued, awaiting effect ({time - _lastMoveTime:0.0}/{6f:0.0}s)" : $"READY → move to L{num2}idx{num3}"))));
 			Plugin.LogBoth($"[AutoPath] heartbeat: LIVE cur L{floorLevel_k__BackingField}idx{floorIndex_k__BackingField}({NetherRoute.TypeName(num)}) status={statusInt} nextOnRoute={(flag3 ? $"L{num2}idx{num3}" : "-")} — {value}");
 		}
-		if (flag3 && flag2 && !(time - _arrivedAt < _settleSec) && (num2 != _moveLevel || num3 != _moveIndex || !(time - _lastMoveTime < 6f)))
+		if (flag3 && flag2 && !(time - _arrivedAt < _settleSec) && !(time - _lastMoveTime < 6f))
 		{
-			Plugin.WarnBoth($"[AutoPath] Moving L{floorLevel_k__BackingField}idx{floorIndex_k__BackingField} → L{num2}idx{num3} (route step). candidates: {LastNeighborDump}");
-			DropAnalyzer.MoveToNetherFloor(num2, num3);
-			_moveLevel = num2;
-			_moveIndex = num3;
-			_lastMoveTime = time;
+			if (TryConsumeMoveBudget(num2, num3, nowMono, ref _moveLevel, ref _moveIndex, ref _moveAttempts, ref _moveBackoffUntilMono))
+			{
+				Plugin.WarnBoth($"[AutoPath] Moving L{floorLevel_k__BackingField}idx{floorIndex_k__BackingField} → L{num2}idx{num3} (route step, attempt {_moveAttempts}/3). candidates: {LastNeighborDump}");
+				DropAnalyzer.MoveToNetherFloor(num2, num3);
+				_lastMoveTime = time;
+			}
 		}
 	}
 

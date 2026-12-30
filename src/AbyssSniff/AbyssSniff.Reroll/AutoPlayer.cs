@@ -47,6 +47,8 @@ public class AutoPlayer : MonoBehaviour
 
 	private static bool _disasterSeen;
 
+	private static double _disasterSeqStartedAtMono;
+
 	private const float DisasterStepTimeoutSec = 60f;
 
 	private static readonly (string label, string name)[] DisasterSeqSteps = new(string, string)[6]
@@ -69,9 +71,13 @@ public class AutoPlayer : MonoBehaviour
 
 	private static readonly string[] StaminaDialogMarkers = new string[5] { "スタミナの回復", "スタミナを回復", "体力回复", "回复体力", "恢复体力" };
 
-	private bool _staminaSeen;
+	private static bool _staminaSeen;
 
-	private float _staminaSeenSince;
+	private static double _staminaSeenSinceMono;
+
+	private static bool _staminaCancelClicked;
+
+	private static double _staminaLastCheckMono = -999.0;
 
 	private static float _clearReentrySettleSec = 5f;
 
@@ -137,7 +143,7 @@ public class AutoPlayer : MonoBehaviour
 
 	private const float ClickGap = 0.6f;
 
-	private string _pendingKey;
+	private static string _pendingKey;
 
 	private static float _lastDifficultyGuardLog;
 
@@ -194,12 +200,64 @@ public class AutoPlayer : MonoBehaviour
 		_mainScreenSeenSince = -1f;
 	}
 
+	public static bool ShouldInferManualResumeClicked(bool waitingForResume, bool resumeSeen, bool resumeRequested, bool resumeButtonVisibleNow, bool mainScreenSeen)
+	{
+		return waitingForResume && resumeSeen && !resumeRequested && !resumeButtonVisibleNow && !mainScreenSeen;
+	}
+
+	public static bool ResolveStaminaDialogDismissal(bool staminaSeen, bool pluginClickedCancel, ref bool staminaSeenState, ref bool cancelClickedState)
+	{
+		if (!staminaSeen)
+		{
+			return false;
+		}
+		bool shouldStop = pluginClickedCancel;
+		staminaSeenState = false;
+		cancelClickedState = false;
+		return shouldStop;
+	}
+
+	public static bool IsStaminaSeenExpired(double seenSinceMono, double nowMono)
+	{
+		return nowMono - seenSinceMono >= 60.0;
+	}
+
+	public static void ResetTransientOnMasterOff()
+	{
+		RetryChallenge = false;
+		_disasterSeqActive = false;
+		_disasterStep = 0;
+		_disasterSeen = false;
+		_disasterStepStart = -1f;
+		_disasterSeqStartedAtMono = 0.0;
+		_staminaSeen = false;
+		_staminaCancelClicked = false;
+		_staminaSeenSinceMono = 0.0;
+		_staminaLastCheckMono = -999.0;
+		_pendingKey = null;
+		Plugin.LogBoth("[AutoPlay] transient runtime state reset on master OFF.");
+	}
+
+	public static void CancelDisasterSequence(string reason)
+	{
+		if (_disasterSeqActive)
+		{
+			Plugin.WarnBoth("[AutoPlay] DISASTER sequence cancelled (" + reason + ").");
+		}
+		_disasterSeqActive = false;
+		_disasterStep = 0;
+		_disasterSeen = false;
+		_disasterStepStart = -1f;
+		_disasterSeqStartedAtMono = 0.0;
+	}
+
 	public static void StartDisasterReroll()
 	{
 		_disasterSeqActive = true;
 		_disasterStep = 0;
 		_disasterStepStart = -1f;
 		_disasterSeen = false;
+		_disasterSeqStartedAtMono = MainThreadDispatcher.MonotonicSeconds;
 		Enabled = true;
 		Plugin.WarnBoth("[AutoPlay] DISASTER retreat sequence START: StopMenu → 撤退 → 撤退する → 再挑戦 → 登録して出撃 → 決定");
 	}
@@ -440,11 +498,24 @@ public class AutoPlayer : MonoBehaviour
 		//IL_00fd: Expected O, but got Unknown
 		//IL_0328: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0333: Expected O, but got Unknown
-		if (HandleNetherErrorDialog() || HandleStaminaExhausted() || HandleTimeoutRetry() || NetherBuffPicker.Tick())
+		bool battleHudLive = IsBattleUiLive();
+		DropAnalyzer.NotifyBattleHudSample(battleHudLive);
+		if (WaitingForResume || !DropAnalyzer.IsEvaluateGateOpen)
+		{
+			if (battleHudLive)
+			{
+				DropAnalyzer.ConfirmActiveGameplayLanding("live battle HUD", isNetherFloorMap: false);
+			}
+			else if ((Object)DropAnalyzer.FindNetherSubViewController() != (Object)null)
+			{
+				DropAnalyzer.ConfirmActiveGameplayLanding("live Nether floor map", isNetherFloorMap: true);
+			}
+		}
+		if (HandleNetherErrorDialog(battleHudLive) || HandleStaminaExhausted(battleHudLive) || HandleTimeoutRetry() || NetherBuffPicker.Tick())
 		{
 			return;
 		}
-		if (IsDifficultySelectWaitingForPlayer(out string difficultyGuardNote))
+		if (IsDifficultySelectWaitingForPlayer(out string difficultyGuardNote, battleHudLive))
 		{
 			_pendingKey = null;
 			if (Time.time - _lastDifficultyGuardLog >= 5f)
@@ -482,6 +553,7 @@ public class AutoPlayer : MonoBehaviour
 			int num = 0;
 			bool flag2 = false;
 			int length = ((Il2CppArrayBase<Object>)(object)val).Length;
+			bool sawResumeThisScan = false;
 			for (int i = 0; i < length; i++)
 			{
 				Button val3;
@@ -531,15 +603,19 @@ public class AutoPlayer : MonoBehaviour
 						}
 					}
 				}
-				if (!ResumeSeen && text4.IndexOf("Cancel", StringComparison.OrdinalIgnoreCase) < 0)
+				if (text4.IndexOf("Cancel", StringComparison.OrdinalIgnoreCase) < 0)
 				{
 					blockScreenMarkers = ResumeKeywords;
 					foreach (string value2 in blockScreenMarkers)
 					{
 						if (text5.IndexOf(value2, StringComparison.OrdinalIgnoreCase) >= 0)
 						{
-							ResumeSeen = true;
-							Plugin.WarnBoth($"[AutoPlay] 復歸 flow detected (saw '{value2}' on '{label}#{text4}') — resume landing; will evaluate the post-復歸 roll.");
+							sawResumeThisScan = true;
+							if (!ResumeSeen)
+							{
+								ResumeSeen = true;
+								Plugin.WarnBoth($"[AutoPlay] 復歸 flow detected (saw '{value2}' on '{label}#{text4}') — resume landing; will evaluate the post-復歸 roll.");
+							}
 							break;
 						}
 					}
@@ -575,9 +651,26 @@ public class AutoPlayer : MonoBehaviour
 					}
 				}
 			}
-			if (WaitingForResume && MainScreenSeen && !ResumeSeen && _mainScreenSeenSince >= 0f && Time.time - _mainScreenSeenSince >= 1f)
+			if (sawResumeThisScan && MainScreenSeen)
 			{
-				DropAnalyzer.ConfirmMainScreenWithoutResume();
+				_mainScreenSeenSince = Time.time;
+			}
+			if (WaitingForResume && MainScreenSeen && _mainScreenSeenSince >= 0f && Time.time - _mainScreenSeenSince >= 1f)
+			{
+				if (!ResumeSeen)
+				{
+					DropAnalyzer.ConfirmMainScreenWithoutResume();
+				}
+				else if (!ResumeRequested && !sawResumeThisScan)
+				{
+					DropAnalyzer.ConfirmMainScreenAfterResumeDismissed(sawResumeThisScan);
+				}
+			}
+			if (ShouldInferManualResumeClicked(WaitingForResume, ResumeSeen, ResumeRequested, sawResumeThisScan, MainScreenSeen))
+			{
+				ResumeRequested = true;
+				WaitingForResume = false;
+				Plugin.WarnBoth("[AutoPlay] 復帰 button disappeared without our click — assuming the player resumed manually; ResumeRequested=true, WaitingForResume=false.");
 			}
 			if (flag && list != null && list.Count > 0)
 			{
@@ -595,7 +688,7 @@ public class AutoPlayer : MonoBehaviour
 			else if ((Object)val2 == (Object)null)
 			{
 				_pendingKey = null;
-				if (WaitingForResume && _idleCenterClickSec > 0f && num > 0 && _globalCooldown <= 0f && Time.time - _lastActivity >= _idleCenterClickSec)
+				if (WaitingForResume && _idleCenterClickSec > 0f && num > 0 && _globalCooldown <= 0f && Time.time - _lastActivity >= _idleCenterClickSec && !battleHudLive && (Object)DropAnalyzer.FindNetherSubViewController() == (Object)null)
 				{
 					Plugin.WarnBoth($"[AutoPlay] (WaitingForResume) no 復歸 yet but {num} button(s) on screen — center-click to advance.");
 					ClickScreenCenter();
@@ -679,6 +772,7 @@ public class AutoPlayer : MonoBehaviour
 								if (text8.IndexOf(text9, StringComparison.OrdinalIgnoreCase) >= 0)
 								{
 									ResumeRequested = true;
+									WaitingForResume = false;
 									Plugin.WarnBoth("[AutoPlay] 復歸 CLICKED ('" + text9 + "') — landing gate will open; the next start-battle is the real roll.");
 									break;
 								}
@@ -691,12 +785,12 @@ public class AutoPlayer : MonoBehaviour
 		}
 	}
 
-	private static bool IsDifficultySelectWaitingForPlayer(out string guardNote)
+	private static bool IsDifficultySelectWaitingForPlayer(out string guardNote, bool battleHudLive)
 	{
 		guardNote = "waiting for player manual difficulty selection (preferred_difficulty<=0), auto-click suppressed.";
 		try
 		{
-			if (IsBattleUiLive() || (Object)DropAnalyzer.FindNetherSubViewController() != (Object)null)
+			if (battleHudLive || (Object)DropAnalyzer.FindNetherSubViewController() != (Object)null)
 			{
 				return false;
 			}
@@ -937,6 +1031,13 @@ public class AutoPlayer : MonoBehaviour
 		//IL_0099: Expected O, but got Unknown
 		//IL_00af: Unknown result type (might be due to invalid IL or missing references)
 		//IL_00ba: Expected O, but got Unknown
+		double nowMono = MainThreadDispatcher.MonotonicSeconds;
+		if (!RerollToggles.Master || !RerollToggles.Disaster || nowMono - _disasterSeqStartedAtMono > 180.0)
+		{
+			Plugin.WarnBoth($"[AutoPlay] DISASTER sequence ABORT (master={RerollToggles.Master}, disaster={RerollToggles.Disaster}, elapsed={nowMono - _disasterSeqStartedAtMono:0.0}s, limit=180s).");
+			_disasterSeqActive = false;
+			return;
+		}
 		if (_disasterStepStart < 0f)
 		{
 			_disasterStepStart = Time.time;
@@ -1187,7 +1288,7 @@ public class AutoPlayer : MonoBehaviour
 		return false;
 	}
 
-	private bool HandleNetherErrorDialog()
+	private bool HandleNetherErrorDialog(bool battleHudLive)
 	{
 		//IL_0043: Unknown result type (might be due to invalid IL or missing references)
 		//IL_004e: Expected O, but got Unknown
@@ -1205,7 +1306,7 @@ public class AutoPlayer : MonoBehaviour
 		{
 			try
 			{
-				flag2 = IsBattleUiLive() && (Object)FindButtonByLabelExact("OK") != (Object)null;
+				flag2 = battleHudLive && (Object)FindButtonByLabelExact("OK") != (Object)null;
 			}
 			catch
 			{
@@ -1244,7 +1345,7 @@ public class AutoPlayer : MonoBehaviour
 		return true;
 	}
 
-	private bool HandleStaminaExhausted()
+	private bool HandleStaminaExhausted(bool battleHudLive)
 	{
 		//IL_009e: Unknown result type (might be due to invalid IL or missing references)
 		//IL_00a9: Expected O, but got Unknown
@@ -1252,13 +1353,35 @@ public class AutoPlayer : MonoBehaviour
 		{
 			return false;
 		}
+		double nowMono = MainThreadDispatcher.MonotonicSeconds;
+		if (_staminaSeen && IsStaminaSeenExpired(_staminaSeenSinceMono, nowMono))
+		{
+			Plugin.WarnBoth("[AutoPlay] スタミナダイアログ 60s timeout — resetting stamina detection state.");
+			_staminaSeen = false;
+			_staminaCancelClicked = false;
+		}
+		if (battleHudLive && !_staminaSeen)
+		{
+			if (nowMono - _staminaLastCheckMono < 2.0)
+			{
+				return false;
+			}
+			_staminaLastCheckMono = nowMono;
+		}
 		if (!ScreenHasText(StaminaDialogMarkers))
 		{
 			if (_staminaSeen)
 			{
-				_staminaSeen = false;
-				Plugin.WarnBoth("[AutoPlay] スタミナ回復ダイアログを閉じました。スタミナ切れのため自動リロールを停止します。スタミナ回復後に手動で再開してください。");
-				Stop("スタミナ切れ (stamina exhausted)");
+				bool shouldStop = ResolveStaminaDialogDismissal(_staminaSeen, _staminaCancelClicked, ref _staminaSeen, ref _staminaCancelClicked);
+				if (shouldStop)
+				{
+					Plugin.WarnBoth("[AutoPlay] スタミナ回復ダイアログを閉じました。スタミナ切れのため自動リロールを停止します。スタミナ回復後に手動で再開してください。");
+					Stop("スタミナ切れ (stamina exhausted)");
+				}
+				else
+				{
+					Plugin.WarnBoth("[AutoPlay] スタミナ回復ダイアログが手動で閉じられました（プラグインのキャンセルクリックなし）— 自動停止しません。");
+				}
 			}
 			return false;
 		}
@@ -1267,11 +1390,12 @@ public class AutoPlayer : MonoBehaviour
 		if (!_staminaSeen)
 		{
 			_staminaSeen = true;
-			_staminaSeenSince = Time.time;
+			_staminaSeenSinceMono = nowMono;
+			_staminaCancelClicked = false;
 			Plugin.WarnBoth("[AutoPlay] スタミナ切れ検出（スタミナの回復ダイアログ）。再挑戦を停止し、キャンセルで閉じます（使用するは押しません）。");
 			return true;
 		}
-		if (Time.time - _staminaSeenSince < _preClickDelay)
+		if (nowMono - _staminaSeenSinceMono < _preClickDelay)
 		{
 			return true;
 		}
@@ -1279,13 +1403,14 @@ public class AutoPlayer : MonoBehaviour
 		{
 			return true;
 		}
-		Button val = FindButtonByLabelExact("キャンセル");
+		Button val = FindButtonByLabelExact("キャンセル") ?? FindButtonByLabelExact("取消");
 		if ((Object)val != (Object)null)
 		{
 			Plugin.WarnBoth("[AutoPlay] CLICK キャンセル (スタミナ回復ダイアログを閉じる)");
 			try
 			{
 				((UnityEvent)val.onClick).Invoke();
+				_staminaCancelClicked = true;
 			}
 			catch (Exception ex)
 			{
@@ -1297,6 +1422,7 @@ public class AutoPlayer : MonoBehaviour
 		{
 			Plugin.WarnBoth("[AutoPlay] キャンセル ボタンが見つかりません。使用するは押さず、そのまま自動リロールを停止します。");
 			_staminaSeen = false;
+			_staminaCancelClicked = false;
 			Stop("スタミナ切れ (stamina exhausted, no キャンセル)");
 		}
 		return true;
@@ -1880,6 +2006,10 @@ public class AutoPlayer : MonoBehaviour
 
 	private static void ClickScreenCenter()
 	{
+		if (IsBattleUiLive() || (Object)DropAnalyzer.FindNetherSubViewController() != (Object)null)
+		{
+			return;
+		}
 		//IL_0007: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0012: Expected O, but got Unknown
 		//IL_0043: Unknown result type (might be due to invalid IL or missing references)

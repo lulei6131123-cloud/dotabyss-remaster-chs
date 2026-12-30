@@ -23,7 +23,7 @@ public static class DiagnosticLogger
 
 		public void LogEvent(object sender, LogEventArgs eventArgs)
 		{
-			if (!Enabled || eventArgs == null)
+			if (eventArgs == null)
 			{
 				return;
 			}
@@ -34,8 +34,29 @@ public static class DiagnosticLogger
 				return;
 			}
 
+			string message = eventArgs.Data?.ToString() ?? string.Empty;
+			if (eventArgs.Level == LogLevel.Warning && message.StartsWith("[Prof] ", StringComparison.Ordinal))
+			{
+				return;
+			}
+
 			string source = eventArgs.Source?.SourceName ?? "unknown";
-			AppendLine("[" + eventArgs.Level + "][" + source + "] " + eventArgs.Data);
+			lock (Sync)
+			{
+				if (!_enabled)
+				{
+					return;
+				}
+
+				if (eventArgs.Level == LogLevel.Warning)
+				{
+					AppendWarningLocked(source, message);
+					return;
+				}
+
+				FlushFoldLocked();
+				AppendWithWriterLocked("[" + eventArgs.Level + "][" + source + "] " + message, withTimestamp: true, eventArgs.Level == LogLevel.Error || eventArgs.Level == LogLevel.Fatal);
+			}
 		}
 
 		public void Dispose()
@@ -55,13 +76,35 @@ public static class DiagnosticLogger
 
 	private const string CloseLine = "[用户已关闭故障日志，停止记录]";
 
+	private const int BreadcrumbCapacity = 80;
+
+	private const double WarningFoldFlushIntervalSec = 30.0;
+
+	private const string BreadcrumbReplayHeader = "----- [开启前内存缓冲回放（未开启前零落盘）] -----";
+
+	private const string BreadcrumbLiveHeader = "----- [开启后实时记录] -----";
+
 	private static readonly object Sync = new object();
+
+	private static readonly Queue<string> Breadcrumbs = new Queue<string>();
+
+	private static string _lastWarningKey;
+
+	private static string _lastWarningMessage;
+
+	private static int _consecutiveWarnCount;
+
+	private static int _suppressedWarnCount;
+
+	private static DateTime _lastFoldFlushUtc = DateTime.UtcNow;
 
 	private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
 
 	private static readonly Regex UserPathRegex = new Regex("(?i)Users[\\\\/]+[^\\\\/\\r\\n]+[\\\\/]?", RegexOptions.Compiled);
 
 	private static readonly Regex SensitiveRegex = new Regex("(?i)(stage_detail|access[_-]?token|refresh[_-]?token|password|passwd|authorization|cookie|api[_-]?key|secret\\s*[:=])", RegexOptions.Compiled);
+
+	private static readonly Regex LogHeaderRegex = new Regex(@"^(\[\d{2}:\d{2}:\d{2}\.\d{3}\]|=====|-----|\[环境\]|\[折叠\]|\[(Fatal|Error|Warning|Message|Info)\])", RegexOptions.Compiled);
 
 	private static string _activePath;
 
@@ -88,6 +131,8 @@ public static class DiagnosticLogger
 	private static long _sessionBytes;
 
 	private static bool _sessionLimitReached;
+
+	private static int _postLimitErrorCount;
 
 	private static volatile bool _enabled;
 
@@ -272,6 +317,7 @@ public static class DiagnosticLogger
 			};
 			_sessionBytes = 0L;
 			_sessionLimitReached = false;
+			_postLimitErrorCount = 0;
 
 			if (!string.IsNullOrWhiteSpace(previous))
 			{
@@ -279,10 +325,12 @@ public static class DiagnosticLogger
 				AppendSanitizedLocked(writer, previous, withTimestamp: false);
 				_sessionBytes = 0L;
 				_sessionLimitReached = false;
+				_postLimitErrorCount = 0;
 			}
 
 			writer.WriteLine(CurrentMarker);
 			WriteEnvironmentHeaderLocked(writer);
+			ReplayBreadcrumbsLocked(writer);
 			writer.Flush();
 			_activePath = path;
 			_enabled = true;
@@ -371,6 +419,146 @@ public static class DiagnosticLogger
 		AppendSanitizedLocked(writer, "[环境] Unity: " + ReadUnityVersion(), withTimestamp: false);
 		AppendSanitizedLocked(writer, "[环境] GameAssembly.dll: " + DescribeGameAssembly(), withTimestamp: false);
 		AppendSanitizedLocked(writer, "[环境] 开关: " + RerollToggles.DescribeStates(true), withTimestamp: false);
+		try
+		{
+			AppendSanitizedLocked(writer, "[环境] 运行态: WaitingForResume=" + AutoPlayer.WaitingForResume + " EvaluateGateOpen=" + DropAnalyzer.IsEvaluateGateOpen + " ResumeSeen=" + AutoPlayer.ResumeSeen + " ResumeRequested=" + AutoPlayer.ResumeRequested + " MainScreenSeen=" + AutoPlayer.MainScreenSeen + " ActiveNether=" + NetherRoute.ActiveNetherId + " DiffN2=" + NetherRoute.GetActiveDifficulty(2), withTimestamp: false);
+		}
+		catch
+		{
+		}
+	}
+
+	private static void ReplayBreadcrumbsLocked(StreamWriter writer)
+	{
+		if (Breadcrumbs.Count <= 0)
+		{
+			return;
+		}
+
+		writer.WriteLine(BreadcrumbReplayHeader);
+		while (Breadcrumbs.Count > 0)
+		{
+			AppendSanitizedLocked(writer, Breadcrumbs.Dequeue(), withTimestamp: false);
+		}
+		writer.WriteLine(BreadcrumbLiveHeader);
+	}
+
+	public static void RecordBreadcrumb(string level, string message)
+	{
+		if (string.IsNullOrEmpty(message) || message.StartsWith("[Prof] ", StringComparison.Ordinal))
+		{
+			return;
+		}
+
+		lock (Sync)
+		{
+			if (_enabled)
+			{
+				return;
+			}
+
+			string line = "[" + DateTime.Now.ToString("HH:mm:ss.fff") + "] [" + (level ?? "Info") + "][AbyssSniff] " + message;
+			while (Breadcrumbs.Count >= BreadcrumbCapacity)
+			{
+				Breadcrumbs.Dequeue();
+			}
+			Breadcrumbs.Enqueue(line);
+		}
+	}
+
+	public static void ClearBreadcrumbsForTests()
+	{
+		lock (Sync)
+		{
+			Breadcrumbs.Clear();
+			_lastWarningKey = null;
+			_lastWarningMessage = null;
+			_consecutiveWarnCount = 0;
+			_suppressedWarnCount = 0;
+			_lastFoldFlushUtc = DateTime.UtcNow;
+		}
+	}
+
+	public static void RecordLiveInfo(string message)
+	{
+		if (!_enabled || string.IsNullOrEmpty(message))
+		{
+			return;
+		}
+		lock (Sync)
+		{
+			if (!_enabled)
+			{
+				return;
+			}
+			FlushFoldLocked();
+			AppendWithWriterLocked(message, withTimestamp: true);
+		}
+	}
+
+	public static void RecordDirectWarning(string source, string message)
+	{
+		if (!_enabled || string.IsNullOrEmpty(message))
+		{
+			return;
+		}
+		lock (Sync)
+		{
+			if (!_enabled)
+			{
+				return;
+			}
+			AppendWarningLocked(string.IsNullOrEmpty(source) ? "AbyssSniff" : source, message);
+		}
+	}
+
+	private static void AppendWarningLocked(string source, string message)
+	{
+		string formatted = "[" + LogLevel.Warning + "][" + source + "] " + message;
+		if (_lastWarningKey != null && string.Equals(_lastWarningKey, message, StringComparison.Ordinal))
+		{
+			_consecutiveWarnCount++;
+			if (_consecutiveWarnCount <= 3)
+			{
+				AppendWithWriterLocked(formatted, withTimestamp: true);
+				_lastFoldFlushUtc = DateTime.UtcNow;
+				return;
+			}
+
+			_suppressedWarnCount++;
+			if ((DateTime.UtcNow - _lastFoldFlushUtc).TotalSeconds >= WarningFoldFlushIntervalSec)
+			{
+				FlushFoldLocked();
+				_lastWarningKey = message;
+				_lastWarningMessage = message;
+				_consecutiveWarnCount = 3;
+				_lastFoldFlushUtc = DateTime.UtcNow;
+			}
+			return;
+		}
+
+		FlushFoldLocked();
+		_lastWarningKey = message;
+		_lastWarningMessage = message;
+		_consecutiveWarnCount = 1;
+		_suppressedWarnCount = 0;
+		_lastFoldFlushUtc = DateTime.UtcNow;
+		AppendWithWriterLocked(formatted, withTimestamp: true);
+	}
+
+	private static void FlushFoldLocked()
+	{
+		if (!string.IsNullOrEmpty(_lastWarningKey) && _suppressedWarnCount > 0)
+		{
+			string sanitizedMessage = Sanitize(_lastWarningMessage ?? _lastWarningKey);
+			AppendWithWriterLocked("[折叠] 上述相同警告已连续重复 " + _suppressedWarnCount + " 次: " + sanitizedMessage, withTimestamp: true);
+		}
+
+		_lastWarningKey = null;
+		_lastWarningMessage = null;
+		_consecutiveWarnCount = 0;
+		_suppressedWarnCount = 0;
+		_lastFoldFlushUtc = DateTime.UtcNow;
 	}
 
 	public static void AppendStateSnapshot(string label)
@@ -382,6 +570,7 @@ public static class DiagnosticLogger
 				return;
 			}
 
+			FlushFoldLocked();
 			AppendWithWriterLocked("[环境] " + label + ": " + RerollToggles.DescribeStates(), withTimestamp: true);
 		}
 	}
@@ -458,7 +647,7 @@ public static class DiagnosticLogger
 		}
 	}
 
-	private static void AppendLine(string message, bool withTimestamp = true)
+	private static void AppendLine(string message, bool withTimestamp = true, bool isErrorOrFatal = false)
 	{
 		if (!_enabled)
 		{
@@ -467,11 +656,12 @@ public static class DiagnosticLogger
 
 		lock (Sync)
 		{
-			AppendWithWriterLocked(message, withTimestamp);
+			FlushFoldLocked();
+			AppendWithWriterLocked(message, withTimestamp, isErrorOrFatal);
 		}
 	}
 
-	private static void AppendWithWriterLocked(string message, bool withTimestamp)
+	private static void AppendWithWriterLocked(string message, bool withTimestamp, bool isErrorOrFatal = false)
 	{
 		if (string.IsNullOrWhiteSpace(_activePath) || string.IsNullOrEmpty(message))
 		{
@@ -485,14 +675,14 @@ public static class DiagnosticLogger
 			{
 				AutoFlush = true
 			};
-			AppendSanitizedLocked(writer, message, withTimestamp);
+			AppendSanitizedLocked(writer, message, withTimestamp, isErrorOrFatal);
 		}
 		catch
 		{
 		}
 	}
 
-	private static void AppendSanitizedLocked(StreamWriter writer, string message, bool withTimestamp)
+	private static void AppendSanitizedLocked(StreamWriter writer, string message, bool withTimestamp, bool isErrorOrFatal = false)
 	{
 		if (writer == null || string.IsNullOrEmpty(message))
 		{
@@ -503,11 +693,6 @@ public static class DiagnosticLogger
 		string[] lines = sanitized.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
 		foreach (string rawLine in lines)
 		{
-			if (_sessionLimitReached)
-			{
-				break;
-			}
-
 			if (rawLine.Length == 0 && lines.Length > 1)
 			{
 				continue;
@@ -515,10 +700,30 @@ public static class DiagnosticLogger
 
 			string line = withTimestamp ? "[" + DateTime.Now.ToString("HH:mm:ss.fff") + "] " + rawLine : rawLine;
 			long bytes = Utf8NoBom.GetByteCount(line) + 2;
-			if (_sessionBytes + bytes > SessionSoftLimitBytes)
+			if (!_sessionLimitReached && _sessionBytes + bytes > SessionSoftLimitBytes)
 			{
 				_sessionLimitReached = true;
-				break;
+				_postLimitErrorCount = 0;
+				string marker = "[日志已达上限，后续普通警告已丢弃；Error/Fatal 仍保留最多 50 条]";
+				string markerLine = withTimestamp ? ("[" + DateTime.Now.ToString("HH:mm:ss.fff") + "] " + marker) : marker;
+				writer.WriteLine(markerLine);
+				_sessionBytes += Utf8NoBom.GetByteCount(markerLine) + 2;
+				if (!isErrorOrFatal)
+				{
+					continue;
+				}
+			}
+
+			if (_sessionLimitReached)
+			{
+				if (!isErrorOrFatal || _postLimitErrorCount >= 50)
+				{
+					continue;
+				}
+				writer.WriteLine(line);
+				_sessionBytes += bytes;
+				_postLimitErrorCount++;
+				continue;
 			}
 
 			writer.WriteLine(line);
@@ -528,6 +733,32 @@ public static class DiagnosticLogger
 
 	public static string Sanitize(string text)
 	{
+		string userName = "";
+		string machineName = "";
+		try
+		{
+			userName = Environment.UserName ?? "";
+		}
+		catch
+		{
+		}
+		try
+		{
+			machineName = Environment.MachineName ?? "";
+		}
+		catch
+		{
+		}
+		return SanitizeCore(text, userName, machineName);
+	}
+
+	public static string SanitizeWithIdentityForTests(string text, string testUserName, string testMachineName)
+	{
+		return SanitizeCore(text, testUserName, testMachineName);
+	}
+
+	private static string SanitizeCore(string text, string userNameRaw, string machineNameRaw)
+	{
 		if (string.IsNullOrEmpty(text))
 		{
 			return string.Empty;
@@ -536,10 +767,30 @@ public static class DiagnosticLogger
 		string result = text;
 		try
 		{
-			string userName = Environment.UserName;
-			if (!string.IsNullOrWhiteSpace(userName))
+			string machineName = (machineNameRaw ?? "").Trim();
+			if (machineName.Length >= 3)
 			{
-				result = Regex.Replace(result, Regex.Escape(userName.Trim()), "<USER>", RegexOptions.IgnoreCase);
+				result = Regex.Replace(result, "(?<![A-Za-z0-9_])" + Regex.Escape(machineName) + "(?![A-Za-z0-9_])", "<PC>", RegexOptions.IgnoreCase);
+			}
+		}
+		catch
+		{
+		}
+
+		try
+		{
+			string userName = (userNameRaw ?? "").Trim();
+			if (userName.Length > 0)
+			{
+				bool longOrNonAscii = userName.Length >= 4 || userName.Any((char ch) => ch > 127);
+				if (longOrNonAscii)
+				{
+					result = Regex.Replace(result, "(?<![A-Za-z0-9_<])" + Regex.Escape(userName) + "(?![A-Za-z0-9_>])", "<USER>", RegexOptions.IgnoreCase);
+				}
+				else
+				{
+					result = Regex.Replace(result, "(^|[=:\\\\/\\\"'\\s])(?<!<)" + Regex.Escape(userName) + "(?!>)($|[\\\\/\\\"'\\s,;])", "$1<USER>$2", RegexOptions.IgnoreCase);
+				}
 			}
 		}
 		catch
@@ -549,9 +800,26 @@ public static class DiagnosticLogger
 		result = UserPathRegex.Replace(result, ReplaceUserPathMatch);
 
 		List<string> lines = new List<string>();
+		bool inSensitiveContinuation = false;
 		foreach (string line in result.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
 		{
-			lines.Add(SensitiveRegex.IsMatch(line) ? "[已过滤敏感内容]" : line);
+			if (inSensitiveContinuation)
+			{
+				if (!LogHeaderRegex.IsMatch(line))
+				{
+					continue;
+				}
+				inSensitiveContinuation = false;
+			}
+			if (SensitiveRegex.IsMatch(line))
+			{
+				lines.Add("[已过滤敏感内容]");
+				inSensitiveContinuation = true;
+			}
+			else
+			{
+				lines.Add(line);
+			}
 		}
 
 		return string.Join("\n", lines);
@@ -564,6 +832,7 @@ public static class DiagnosticLogger
 
 	private static void DisableLocked()
 	{
+		FlushFoldLocked();
 		_enabled = false;
 		try
 		{
@@ -585,6 +854,7 @@ public static class DiagnosticLogger
 		UnregisterHooksLocked();
 		_activePath = null;
 		_sessionLimitReached = false;
+		_postLimitErrorCount = 0;
 	}
 
 	private static void RegisterHooksLocked()
@@ -801,14 +1071,14 @@ public static class DiagnosticLogger
 			text = text + "\n" + stackTrace;
 		}
 
-		AppendLine(text);
+		AppendLine(text, withTimestamp: true, isErrorOrFatal: true);
 	}
 
 	private static void OnUnhandledException(object sender, UnhandledExceptionEventArgs e)
 	{
 		try
 		{
-			AppendLine("[UnhandledException] terminating=" + e.IsTerminating + "\n" + e.ExceptionObject);
+			AppendLine("[UnhandledException] terminating=" + e.IsTerminating + "\n" + e.ExceptionObject, withTimestamp: true, isErrorOrFatal: true);
 		}
 		catch
 		{
@@ -819,7 +1089,7 @@ public static class DiagnosticLogger
 	{
 		try
 		{
-			AppendLine("[UnobservedTaskException]\n" + e.Exception);
+			AppendLine("[UnobservedTaskException]\n" + e.Exception, withTimestamp: true, isErrorOrFatal: true);
 		}
 		catch
 		{

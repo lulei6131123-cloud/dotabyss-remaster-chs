@@ -178,6 +178,18 @@ public static class NetherBuffPicker
 
 	private static float _lastExtraReceiveClick;
 
+	private static int _extraReceiveClickCount;
+
+	private static IntPtr _decidedPopupPtr;
+
+	private static string _decidedInitialSig = "";
+
+	private static double _lastPopupSeenMono;
+
+	private static double _declineSubmittedAtMono;
+
+	private static int _declineRetryCount;
+
 	private static float _confirmUntil;
 
 	private static bool _buffFlowPending;
@@ -252,7 +264,63 @@ public static class NetherBuffPicker
 
 	private static float _forceDeclineUntil;
 
-	public static bool IsBusy => _buffFlowPending;
+	public static bool IsBusy
+	{
+		get
+		{
+			if (!_buffFlowPending)
+			{
+				return false;
+			}
+			if (MainThreadDispatcher.MonotonicSeconds - _lastPopupSeenMono > 15.0)
+			{
+				_buffFlowPending = false;
+				Plugin.WarnBoth("[Buff] popup flow stale >15s with no popup seen — releasing AutoPath guard.");
+				return false;
+			}
+			return true;
+		}
+	}
+
+	public static bool CanDoExtraReceiveClick(int extraReceiveClickCount)
+	{
+		return extraReceiveClickCount < 3;
+	}
+
+	public static void ResetPopupState()
+	{
+		_decided = false;
+		_declineDecision = false;
+		_selectedTarget = false;
+		_acceptSubmitted = false;
+		_targetName = null;
+		_selectedAt = 0f;
+		_lastExtraReceiveClick = 0f;
+		_extraReceiveClickCount = 0;
+		_decidedPopupPtr = IntPtr.Zero;
+		_decidedInitialSig = "";
+		_lastPopupSeenMono = 0.0;
+		_declineSubmittedAtMono = 0.0;
+		_declineRetryCount = 0;
+		_confirmUntil = 0f;
+		_buffFlowPending = false;
+		_forceDecline = false;
+		_forceDeclineUntil = 0f;
+		_rerollWaitActive = false;
+		_rerollDecision = false;
+		_rerollClickedAt = 0f;
+		_rerollRemainingBefore = -1;
+		_rerollSignatureBefore = "";
+		_decidedAt = 0f;
+		_popupSeenAt = -1f;
+		_actionTimeoutCount = 0;
+		_targetMissingReevalCount = 0;
+		_escapeAttempts = 0;
+		_lastEscape = 0f;
+		_rerollStallCount = 0;
+		_rerollBlockedForPopup = false;
+		_lastRerollLog = 0f;
+	}
 
 	public static int CatalogCount => _infoById.Count;
 
@@ -599,18 +667,21 @@ public static class NetherBuffPicker
 		bool flag = !RerollToggles.Master;
 		if (!flag && text == "off" && !AutoNext)
 		{
+			_buffFlowPending = false;
 			return false;
 		}
 		try
 		{
 			if (!flag && text == "on" && EscapeReplaceFlow())
 			{
+				_lastPopupSeenMono = MainThreadDispatcher.MonotonicSeconds;
 				_buffFlowPending = true;
 				return true;
 			}
 			AbyssCodeSelectPopup val = FindActive<AbyssCodeSelectPopup>();
 			if ((Object)val != (Object)null)
 			{
+				_lastPopupSeenMono = MainThreadDispatcher.MonotonicSeconds;
 				if (_popupSeenAt < 0f)
 				{
 					_popupSeenAt = Time.time;
@@ -644,6 +715,11 @@ public static class NetherBuffPicker
 			_targetName = null;
 			_selectedTarget = false;
 			_acceptSubmitted = false;
+			_declineSubmittedAtMono = 0.0;
+			_declineRetryCount = 0;
+			_extraReceiveClickCount = 0;
+			_decidedPopupPtr = IntPtr.Zero;
+			_decidedInitialSig = "";
 			if (flag)
 			{
 				_buffFlowPending = false;
@@ -709,6 +785,19 @@ public static class NetherBuffPicker
 		list.Sort((Offer a, Offer b) => a.Index - b.Index);
 		BuffRerollState rerollState = ReadRerollState(popup);
 		string signature = ComputeOffersSignature(list);
+		if (_decided && (popup.Pointer != _decidedPopupPtr || (!_selectedTarget && !_acceptSubmitted && !_rerollWaitActive && !string.Equals(signature, _decidedInitialSig, StringComparison.Ordinal))))
+		{
+			Plugin.WarnBoth($"[Buff] popup identity/candidate signature changed (ptrChanged={popup.Pointer != _decidedPopupPtr}, sigChanged={!string.Equals(signature, _decidedInitialSig, StringComparison.Ordinal)}) — resetting decision.");
+			_decided = false;
+			_declineDecision = false;
+			_targetName = null;
+			_selectedTarget = false;
+			_acceptSubmitted = false;
+			_decidedAt = 0f;
+			_declineSubmittedAtMono = 0.0;
+			_declineRetryCount = 0;
+			_extraReceiveClickCount = 0;
+		}
 		if (_rerollWaitActive)
 		{
 			float elapsed = Time.time - _rerollClickedAt;
@@ -836,6 +925,10 @@ public static class NetherBuffPicker
 			_selectedTarget = false;
 			_acceptSubmitted = false;
 			_decided = true;
+			_decidedPopupPtr = popup.Pointer;
+			_decidedInitialSig = signature;
+			_extraReceiveClickCount = 0;
+			_declineSubmittedAtMono = 0.0;
 			_decidedAt = Time.time;
 			List<string> list2 = new List<string>();
 			foreach (Offer item2 in list)
@@ -888,28 +981,52 @@ public static class NetherBuffPicker
 		}
 		if (_declineDecision)
 		{
-			if (!_acceptSubmitted)
+			if (_acceptSubmitted)
 			{
-				if (ClickPopupButton(popup, "_declineButton", DeclineLabels))
+				if (_declineSubmittedAtMono <= 0.0)
 				{
-					_acceptSubmitted = true;
-					Plugin.WarnBoth("[Buff] 不领取 (受け取らない) clicked.");
-					_confirmUntil = Time.time + 10f;
+					_declineSubmittedAtMono = MainThreadDispatcher.MonotonicSeconds;
 				}
-				else if (_decidedAt > 0f && Time.time - _decidedAt > DecisionActionTimeoutSec)
+				if (MainThreadDispatcher.MonotonicSeconds - _declineSubmittedAtMono > 4.0)
 				{
-					_decidedAt = Time.time;
-					_actionTimeoutCount++;
-					if (_actionTimeoutCount <= 1)
+					if (_declineRetryCount < 2)
 					{
+						_declineRetryCount++;
+						Plugin.WarnBoth($"[Buff] 不领取 click has not closed popup after 4s — retry #{_declineRetryCount}/2 (re-evaluate/re-click).");
 						_decided = false;
-						Plugin.WarnBoth("[Buff] _declineButton not clickable within timeout — re-evaluating popup once.");
+						_declineDecision = false;
+						_acceptSubmitted = false;
+						_decidedAt = 0f;
+						_declineSubmittedAtMono = 0.0;
 					}
 					else
 					{
 						_buffFlowPending = false;
-						Plugin.WarnBoth("[Buff] _declineButton persistently unclickable — releasing AutoPath guard.");
+						Plugin.WarnBoth("[Buff] 不领取 still not closed after 2 retries — releasing AutoPath guard.");
 					}
+				}
+				return;
+			}
+			if (ClickPopupButton(popup, "_declineButton", DeclineLabels))
+			{
+				_acceptSubmitted = true;
+				_declineSubmittedAtMono = MainThreadDispatcher.MonotonicSeconds;
+				Plugin.WarnBoth("[Buff] 不领取 (受け取らない) clicked.");
+				_confirmUntil = Time.time + 10f;
+			}
+			else if (_decidedAt > 0f && Time.time - _decidedAt > DecisionActionTimeoutSec)
+			{
+				_decidedAt = Time.time;
+				_actionTimeoutCount++;
+				if (_actionTimeoutCount <= 1)
+				{
+					_decided = false;
+					Plugin.WarnBoth("[Buff] _declineButton not clickable within timeout — re-evaluating popup once.");
+				}
+				else
+				{
+					_buffFlowPending = false;
+					Plugin.WarnBoth("[Buff] _declineButton persistently unclickable — releasing AutoPath guard.");
 				}
 			}
 			return;
@@ -988,10 +1105,14 @@ public static class NetherBuffPicker
 				}
 			}
 		}
-		else if (_acceptSubmitted && Time.time - _selectedAt > 1.5f && Time.time - _lastExtraReceiveClick > 1.5f && ClickPopupButton(popup, "_receiveButton", ReceiveLabels))
+		else if (_acceptSubmitted && CanDoExtraReceiveClick(_extraReceiveClickCount) && Time.time - _selectedAt > 1.5f && Time.time - _lastExtraReceiveClick > 1.5f)
 		{
-			_lastExtraReceiveClick = Time.time;
-			Plugin.WarnBoth("[Buff] 探索报酬的领取 clicked again (post-accept confirmation).");
+			if (ClickPopupButton(popup, "_receiveButton", ReceiveLabels))
+			{
+				_extraReceiveClickCount++;
+				_lastExtraReceiveClick = Time.time;
+				Plugin.WarnBoth($"[Buff] 探索报酬的领取 clicked again (post-accept confirmation {_extraReceiveClickCount}/3).");
+			}
 		}
 	}
 
@@ -1820,6 +1941,7 @@ public static class NetherBuffPicker
 			_escapeAttempts = 0;
 			return false;
 		}
+		_lastPopupSeenMono = MainThreadDispatcher.MonotonicSeconds;
 		if (!_forceDecline)
 		{
 			Plugin.WarnBoth("[Buff] " + text + " 出現＝所持数已滿卻按了受け取る → 取消退出，改按 受け取らない。");

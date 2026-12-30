@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using AbyssSniff.Patches;
 using AbyssSniff.Reroll;
@@ -51,6 +52,17 @@ public class Plugin : BasePlugin
 
 	public static void LogBoth(string msg)
 	{
+		if (msg != null && !msg.StartsWith("[AutoPlay] Buttons on screen", StringComparison.Ordinal) && !msg.StartsWith("[AutoPath] heartbeat", StringComparison.Ordinal) && !msg.StartsWith("[Reroll]   content_type=", StringComparison.Ordinal) && !msg.StartsWith("[Reroll]   Enemy sid=", StringComparison.Ordinal) && (msg.StartsWith("AbyssSniff v", StringComparison.Ordinal) || msg.StartsWith("[Reroll]", StringComparison.Ordinal) || msg.StartsWith("[AutoPlay] Started", StringComparison.Ordinal) || msg.StartsWith("[AutoPlay] Disabled", StringComparison.Ordinal) || msg.StartsWith("[AutoPlay] Candidate", StringComparison.Ordinal) || msg.StartsWith("[AutoPath] arrived", StringComparison.Ordinal) || msg.StartsWith("[NetherMove]", StringComparison.Ordinal) || msg.StartsWith("[BuffPick]", StringComparison.Ordinal) || msg.StartsWith("[Toggle]", StringComparison.Ordinal)))
+		{
+			if (DiagnosticLogger.Enabled)
+			{
+				DiagnosticLogger.RecordLiveInfo(msg);
+			}
+			else
+			{
+				DiagnosticLogger.RecordBreadcrumb("Info", msg);
+			}
+		}
 		if (ConsoleLogEnabled)
 		{
 			Log.LogInfo((object)msg);
@@ -59,6 +71,11 @@ public class Plugin : BasePlugin
 
 	public static void WarnBoth(string msg)
 	{
+		DiagnosticLogger.RecordBreadcrumb("Warning", msg);
+		if (!ConsoleLogEnabled && DiagnosticLogger.Enabled)
+		{
+			DiagnosticLogger.RecordDirectWarning("AbyssSniff", msg);
+		}
 		if (ConsoleLogEnabled)
 		{
 			Log.LogWarning((object)msg);
@@ -67,6 +84,7 @@ public class Plugin : BasePlugin
 
 	public static void ErrorBoth(string msg)
 	{
+		DiagnosticLogger.RecordBreadcrumb("Error", msg);
 		Log.LogError((object)msg);
 	}
 }

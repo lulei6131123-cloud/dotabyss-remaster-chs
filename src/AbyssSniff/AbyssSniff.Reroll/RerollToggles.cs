@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using static AbyssSniff.Reroll.MainThreadDispatcher;
 
 namespace AbyssSniff.Reroll;
 
@@ -168,6 +169,26 @@ public static class RerollToggles
 			_ => flag ? "" : ((k == Kind.Master) ? "（不 reroll、不自动点击、不选深渊代码、不自动寻路；**「水晶」列不受影响**）" : "（该类型只判定并记录日志，不会撤退/全灭/回广场；自动点击/选卡/寻路仍照常运行）"), 
 		};
 		Plugin.WarnBoth($"[Toggle] {Label(k)} → {S(flag)}{value}");
+		if (k == Kind.Master && !flag)
+		{
+			DropAnalyzer.OnMasterOff("F6 总开关 OFF");
+		}
+		if (k == Kind.Disaster && !flag)
+		{
+			MainThreadDispatcher.CancelSlot(Slot.Disaster, "灾厄开关 OFF");
+			AutoPlayer.CancelDisasterSequence("灾厄开关 OFF");
+		}
+		if (k == Kind.Exploration && !flag)
+		{
+			MainThreadDispatcher.CancelSlot(Slot.ExplorationDefeat, "探索开关 OFF");
+			DropAnalyzer.ClearExplorationTransient("探索开关 OFF");
+			AutoPlayer.RetryChallenge = false;
+		}
+		if (k == Kind.AutoPath && !flag)
+		{
+			MainThreadDispatcher.CancelSlot(Slot.NetherMove, "自动寻路开关 OFF");
+			NetherAutoPather.ResetMoveState();
+		}
 		if (k == Kind.DiagnosticLog)
 		{
 			try

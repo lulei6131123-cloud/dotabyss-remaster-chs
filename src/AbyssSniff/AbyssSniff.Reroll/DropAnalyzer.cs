@@ -9,6 +9,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using AbyssSniff.Patches;
 using AbyssSniff.Patches.Optional;
+using static AbyssSniff.Reroll.MainThreadDispatcher;
 using BepInEx.Core.Logging.Interpolation;
 using BepInEx.Logging;
 using Il2CppInterop.Runtime;
@@ -44,9 +45,35 @@ public static class DropAnalyzer
 
 	private static volatile bool _evaluateGateOpen;
 
+	private static double _gateArmedAtMono = -999.0;
+
+	public const float GateTransitionGraceSec = 3.0f;
+
+	public static bool IsEvaluateGateOpen => _evaluateGateOpen;
+
 	private static bool _netherReloadPending;
 
 	private static bool _netherTransitionPending;
+
+	private static double _netherReloadPendingSinceMono;
+
+	private static double _netherTransitionPendingSinceMono;
+
+	private static bool _reloadInFlight;
+
+	private static double _reloadInFlightSinceMono;
+
+	private static double _reloadFiredAtMono = -1.0;
+
+	private const double ReloadPostFireSettleSec = 1.0;
+
+	private static double _reloadMaxFlightSec = 18.0;
+
+	private static bool _sawHudAbsentSinceArm;
+
+	private static double _forgeArmedAtMono;
+
+	private const double ForgeMaxAgeSec = 900.0;
 
 	private static float _netherRollResponseRt = -1f;
 
@@ -218,9 +245,163 @@ public static class DropAnalyzer
 	public static void ArmLandingGate(string source)
 	{
 		_evaluateGateOpen = false;
+		_gateArmedAtMono = MainThreadDispatcher.MonotonicSeconds;
+		_reloadInFlight = false;
+		_reloadFiredAtMono = -1.0;
+		_netherReloadPending = false;
+		_netherTransitionPending = false;
+		ClearForgePending("ArmLandingGate");
 		AutoPlayer.ResetLandingSignals();
 		AutoPlayer.WaitingForResume = true;
 		Plugin.WarnBoth("[Reroll] Landing gate ARMED (" + source + ") — waiting for 復帰 click or main screen before evaluating Nether start-battle.");
+	}
+
+	public static void ArmReloadLandingGate(string source, double delaySec)
+	{
+		ArmLandingGate(source);
+		double now = MainThreadDispatcher.MonotonicSeconds;
+		_reloadInFlight = true;
+		_reloadInFlightSinceMono = now;
+		_reloadFiredAtMono = -1.0;
+		_reloadMaxFlightSec = Math.Max(18.0, delaySec + (double)(_config?.post_reload_grace_sec ?? 2f) + 15.0);
+		_sawHudAbsentSinceArm = false;
+		Plugin.WarnBoth($"[Reroll] Reload landing gate ARMED ({source}) — reloadInFlight max {_reloadMaxFlightSec:0.0}s; refuse to open until transition fires + old battle HUD vanishes, nether floor map appears post-fire, or timeout.");
+	}
+
+	public static void MarkReloadTransitionFired(string source)
+	{
+		double now = MainThreadDispatcher.MonotonicSeconds;
+		_reloadFiredAtMono = now;
+		_gateArmedAtMono = now;
+		_evaluateGateOpen = false;
+		AutoPlayer.WaitingForResume = true;
+		AutoPlayer.ResetLandingSignals();
+		Plugin.LogBoth($"[Reroll] Reload transition fired ({source}) — gate re-closed; post-fire settle {ReloadPostFireSettleSec:0.0}s.");
+	}
+
+	private static bool HasReloadTransitionFiredAndSettled(double nowMono)
+	{
+		return _reloadFiredAtMono >= 0.0 && nowMono - _reloadFiredAtMono >= ReloadPostFireSettleSec;
+	}
+
+	public static void NotifyBattleHudSample(bool battleHudLive)
+	{
+		if (battleHudLive)
+		{
+			return;
+		}
+		double nowMono = MainThreadDispatcher.MonotonicSeconds;
+		if (_reloadInFlight && !HasReloadTransitionFiredAndSettled(nowMono) && nowMono - _reloadInFlightSinceMono < _reloadMaxFlightSec)
+		{
+			return;
+		}
+		if (!_evaluateGateOpen || _reloadInFlight)
+		{
+			_sawHudAbsentSinceArm = true;
+			if (_reloadInFlight)
+			{
+				_reloadInFlight = false;
+				Plugin.LogBoth("[Reroll] Reload in-flight cleared — old battle HUD absent after transition.");
+			}
+		}
+	}
+
+	public static bool IsReloadInFlightActive
+	{
+		get
+		{
+			if (!_reloadInFlight)
+			{
+				return false;
+			}
+			return MainThreadDispatcher.MonotonicSeconds - _reloadInFlightSinceMono < _reloadMaxFlightSec;
+		}
+	}
+
+	private static bool IsNetherTransitionPendingActiveCore()
+	{
+		if (!_netherTransitionPending)
+		{
+			return false;
+		}
+		double limit = Math.Max(12.0, (double)(_config?.nether_return_delay_sec ?? 2f) + 10.0);
+		double elapsed = MainThreadDispatcher.MonotonicSeconds - _netherTransitionPendingSinceMono;
+		if (elapsed >= limit)
+		{
+			_netherTransitionPending = false;
+			Plugin.WarnBoth($"[Reroll] _netherTransitionPending timed out after {elapsed:0.0}s (limit {limit:0.0}s) — auto-cleared.");
+			return false;
+		}
+		return true;
+	}
+
+	public static bool IsNetherTransitionPendingActive => IsNetherTransitionPendingActiveCore();
+
+	private static bool IsNetherReloadPendingActiveCore()
+	{
+		if (!_netherReloadPending)
+		{
+			return false;
+		}
+		double limit = Math.Max(20.0, (double)(_config?.reload_delay_sec ?? 8f) + 15.0);
+		double elapsed = MainThreadDispatcher.MonotonicSeconds - _netherReloadPendingSinceMono;
+		if (elapsed >= limit)
+		{
+			_netherReloadPending = false;
+			Plugin.WarnBoth($"[Reroll] _netherReloadPending timed out after {elapsed:0.0}s (limit {limit:0.0}s) — auto-cleared.");
+			return false;
+		}
+		return true;
+	}
+
+	public static bool IsSceneTransitionBusy => IsNetherTransitionPendingActive || IsReloadInFlightActive || AutoPlayer.WaitingForResume || !IsEvaluateGateOpen;
+
+	public static bool ConfirmActiveGameplayLanding(string source, bool isNetherFloorMap, double? nowMonoOverride = null)
+	{
+		if (_evaluateGateOpen && !AutoPlayer.WaitingForResume)
+		{
+			return false;
+		}
+		double nowMono = nowMonoOverride ?? MainThreadDispatcher.MonotonicSeconds;
+		if (_reloadInFlight)
+		{
+			if (nowMono - _reloadInFlightSinceMono >= _reloadMaxFlightSec)
+			{
+				Plugin.WarnBoth($"[Reroll] Reload in-flight TIMEOUT after {nowMono - _reloadInFlightSinceMono:0.0}s (limit {_reloadMaxFlightSec:0.0}s, sawHudAbsent={_sawHudAbsentSinceArm}) — forcing gate self-heal.");
+				_reloadInFlight = false;
+			}
+			else if (!HasReloadTransitionFiredAndSettled(nowMono))
+			{
+				return false;
+			}
+			else if (!isNetherFloorMap)
+			{
+				return false;
+			}
+			else
+			{
+				_reloadInFlight = false;
+				Plugin.LogBoth("[Reroll] Nether floor map live after reload transition — clearing reload in-flight gate.");
+			}
+		}
+		if (!isNetherFloorMap)
+		{
+			if (nowMono - _gateArmedAtMono < GateTransitionGraceSec)
+			{
+				return false;
+			}
+		}
+		_evaluateGateOpen = true;
+		AutoPlayer.WaitingForResume = false;
+		Plugin.WarnBoth($"[Reroll] Landing gate OPEN (active gameplay detected: {source}) — cleared WaitingForResume and armed deliberate roll evaluation.");
+		return true;
+	}
+
+	public static void SetLandingGateForTest(bool evaluateOpen, bool waitingForResume, double armedAtMono)
+	{
+		_evaluateGateOpen = evaluateOpen;
+		AutoPlayer.WaitingForResume = waitingForResume;
+		_gateArmedAtMono = armedAtMono;
 	}
 
 	public static void ConfirmMainScreenWithoutResume()
@@ -233,8 +414,82 @@ public static class DropAnalyzer
 		}
 	}
 
+	public static bool ConfirmMainScreenAfterResumeDismissed(bool resumePopupVisibleNow = false)
+	{
+		if (!AutoPlayer.WaitingForResume || !AutoPlayer.ResumeSeen || AutoPlayer.ResumeRequested || !AutoPlayer.MainScreenSeen || resumePopupVisibleNow)
+		{
+			return false;
+		}
+		_evaluateGateOpen = true;
+		AutoPlayer.WaitingForResume = false;
+		Plugin.WarnBoth("[Reroll] Landing gate OPEN (復帰 dialog dismissed/abandoned on main screen) — cleared WaitingForResume for a fresh stage entry.");
+		return true;
+	}
+
+	public static void OnMasterOff(string reason)
+	{
+		MainThreadDispatcher.InvalidateAllScheduled(reason);
+		_netherTransitionPending = false;
+		_netherReloadPending = false;
+		_reloadInFlight = false;
+		_reloadFiredAtMono = -1.0;
+		_explorationInPlaceReroll = false;
+		ClearForgePending(reason);
+		AutoPlayer.ResetTransientOnMasterOff();
+		NetherBuffPicker.ResetPopupState();
+		NetherAutoPather.ResetMoveState();
+		Plugin.WarnBoth("[Reroll] Master OFF reset (" + reason + ") — cleared pending transition/reload flags, forge, retry, buff popup state and move budget; landing gate left unchanged.");
+	}
+
+	public static void ClearExplorationTransient(string reason)
+	{
+		_explorationInPlaceReroll = false;
+		ClearForgePending(reason);
+	}
+
+	public static void ClearForgePending(string reason)
+	{
+		bool wasSet = ForgePendingClear;
+		ForgePendingClear = false;
+		ForgeDropItems = "";
+		ForgeDestroyedEnemies = "";
+		_forgeArmedAtMono = 0.0;
+		if (wasSet)
+		{
+			Plugin.WarnBoth("[Reroll] FULL-CLEAR FORGE cleared (" + reason + ").");
+		}
+	}
+
+	public static bool TryConsumeValidForge(out string dropItems, out string destroyedEnemies)
+	{
+		dropItems = "";
+		destroyedEnemies = "";
+		if (!ForgePendingClear || !RerollToggles.Master || !RerollToggles.Exploration)
+		{
+			return false;
+		}
+		if (MainThreadDispatcher.MonotonicSeconds - _forgeArmedAtMono > ForgeMaxAgeSec)
+		{
+			ClearForgePending("forge pending expired (>15min)");
+			return false;
+		}
+		dropItems = ForgeDropItems ?? "";
+		destroyedEnemies = ForgeDestroyedEnemies ?? "";
+		ForgePendingClear = false;
+		_forgeArmedAtMono = 0.0;
+		return true;
+	}
+
 	public static void CheckResponse(byte[] data)
 	{
+		if (_netherTransitionPending)
+		{
+			IsNetherTransitionPendingActiveCore();
+		}
+		if (_netherReloadPending)
+		{
+			IsNetherReloadPendingActiveCore();
+		}
 		byte[] bytes = Encoding.UTF8.GetBytes("stage_detail");
 		int num = FindBytes(data, bytes);
 		if (num < 0)
@@ -244,6 +499,10 @@ public static class DropAnalyzer
 		string text = ExtractMsgpackString(data, num + bytes.Length);
 		if (text == null || (!text.Contains("floor_parts") && !text.Contains("\"drops\"")))
 		{
+			if (text != null && _evaluateGateOpen && AutoPlayer.WaitingForResume)
+			{
+				AutoPlayer.WaitingForResume = false;
+			}
 			return;
 		}
 		int num2 = ExtractQuestType(data);
@@ -263,12 +522,14 @@ public static class DropAnalyzer
 		{
 			NetherRoute.SetActiveNether(battleNetherId);
 		}
-		if (flag4 && _netherTransitionPending)
+		if (flag4 && IsNetherTransitionPendingActive)
 		{
 			Plugin.WarnBoth("[Reroll] Ignoring duplicate NETHER start-battle while floor-selection transition is still pending.");
 			return;
 		}
 		DpsProbePatch.Reset($"auto new stage qt={num2} qid={num3}");
+		ClearForgePending("new battle response");
+		AutoPlayer.RetryChallenge = false;
 		Plugin.LogBoth("============================================================");
 		Plugin.LogBoth("[Reroll] >>> BATTLE RESPONSE DETECTED — " + text2 + " <<<");
 		Plugin.LogBoth("============================================================");
@@ -331,7 +592,7 @@ public static class DropAnalyzer
 			{
 				Plugin.LogBoth("[Reroll] " + text2 + ": no cached replay for non-Nether → evaluating this start-battle directly.");
 			}
-			else if (_netherReloadPending)
+			else if (IsNetherReloadPendingActiveCore())
 			{
 				_netherReloadPending = false;
 				Plugin.WarnBoth("[Reroll] " + text2 + ": nether_reload re-entry — no cached replay, evaluating this roll directly.");
@@ -421,16 +682,14 @@ public static class DropAnalyzer
 				{
 					float disaster_retreat_delay_sec = _config.disaster_retreat_delay_sec;
 					Plugin.WarnBoth($"[Reroll] DISASTER retreat-reroll: starting UI retreat sequence in {disaster_retreat_delay_sec}s (attempt #{attemptNo}) — no attempt consumed.");
-					MainThreadDispatcher.ScheduleOnMainThread(delegate
+					MainThreadDispatcher.ScheduleOnMainThread(Slot.Disaster, delegate
 					{
 						if (!RerollToggles.Master || !RerollToggles.Disaster)
 						{
 							Plugin.WarnBoth("[Reroll] 災厄 reroll 開關在等待期間被關掉 — 取消這次撤退。");
+							return;
 						}
-						else
-						{
-							AutoPlayer.StartDisasterReroll();
-						}
+						AutoPlayer.StartDisasterReroll();
 					}, disaster_retreat_delay_sec);
 				}
 				else
@@ -451,35 +710,48 @@ public static class DropAnalyzer
 				{
 					AutoPlayer.Enabled = true;
 				}
-				MainThreadDispatcher.ScheduleOnMainThread(delegate
+				MainThreadDispatcher.ScheduleOnMainThread(Slot.ExplorationDefeat, delegate
 				{
 					if (!RerollToggles.Master || !RerollToggles.Exploration)
 					{
 						Plugin.WarnBoth("[Reroll] 探索 reroll 開關在等待期間被關掉 — 取消這次全滅。");
 						AutoPlayer.RetryChallenge = false;
+						ClearForgePending("exploration toggle off before defeat");
+						_explorationInPlaceReroll = false;
+						return;
 					}
-					else
-					{
-						TriggerExplorationDefeat();
-					}
+					TriggerExplorationDefeat();
 				}, num4);
 			}
 			else if (_config.mode == "scene_reload")
 			{
 				Plugin.WarnBoth($"[Reroll] SCENE_RELOAD: Scheduling Boot scene load (attempt #{attemptNo})...");
-				ArmLandingGate("scene_reload → Boot");
+				ArmReloadLandingGate("scene_reload → Boot", 1.5);
+				if (_config.auto_play)
+				{
+					AutoPlayer.Enabled = true;
+				}
 				WriteMarker();
 				int attempt = attemptNo;
-				MainThreadDispatcher.ScheduleOnMainThread(delegate
+				MainThreadDispatcher.ScheduleOnMainThread(Slot.SceneTransition, delegate
 				{
+					if (!RerollToggles.Master)
+					{
+						Plugin.WarnBoth("[Reroll] 总开关在等待期間被關掉 — 取消 scene_reload。");
+						_reloadInFlight = false;
+						return;
+					}
 					try
 					{
 						Plugin.LogBoth($"[Reroll] Loading Boot scene now (attempt #{attempt})...");
 						SceneManager.LoadScene("Boot");
+						MarkReloadTransitionFired("scene_reload Boot");
 						Plugin.LogBoth("[Reroll] Boot scene load triggered on main thread.");
 					}
 					catch (Exception value8)
 					{
+						_reloadInFlight = false;
+						_reloadFiredAtMono = -1.0;
 						Plugin.ErrorBoth($"[Reroll] SceneManager.LoadScene failed: {value8}");
 						Plugin.WarnBoth("[Reroll] Fallback: restarting process...");
 						RestartViaDmm();
@@ -492,7 +764,7 @@ public static class DropAnalyzer
 				float num6 = Math.Max(num5, _config.reload_delay_sec);
 				Plugin.WarnBoth($"[Reroll] NETHER_RELOAD: return to floor selection in {num5:0.0}s; hold re-entry for {num6:0.0}s total (attempt #{attemptNo}).");
 				_netherReloadPending = true;
-				_netherTransitionPending = true;
+				_netherReloadPendingSinceMono = MainThreadDispatcher.MonotonicSeconds;
 				MarkNetherRollResponse();
 				NetherAutoPather.SuppressFor(num6);
 				if (_config.auto_play)
@@ -501,22 +773,40 @@ public static class DropAnalyzer
 				}
 				AutoPlayer.ArmNetherErrorWatch(30f);
 				int lockedNetherId = battleNetherId;
-				MainThreadDispatcher.ScheduleOnMainThread(delegate
+				double nowTransition = MainThreadDispatcher.MonotonicSeconds;
+				_netherTransitionPending = true;
+				_netherTransitionPendingSinceMono = nowTransition;
+				try
 				{
-					TransitionNetherFloorSelection(lockedNetherId);
-				}, num5);
+					MainThreadDispatcher.ScheduleOnMainThread(Slot.SceneTransition, delegate
+					{
+						if (!RerollToggles.Master)
+						{
+							Plugin.WarnBoth("[Reroll] 總開關在等待期間被關掉 — 取消 nether_reload 過渡。");
+							_netherTransitionPending = false;
+							_netherReloadPending = false;
+							return;
+						}
+						TransitionNetherFloorSelection(lockedNetherId);
+					}, num5);
+				}
+				catch
+				{
+					_netherTransitionPending = false;
+					throw;
+				}
 			}
 			else if (_config.mode == "title_reload")
 			{
 				Plugin.WarnBoth($"[Reroll] TITLE_RELOAD: returning to title scene in-process (attempt #{attemptNo})...");
-				ArmLandingGate("title_reload");
+				ArmReloadLandingGate("title_reload", _config.reload_delay_sec);
 				_explorationInPlaceReroll = false;
 				AutoPlayer.RetryChallenge = false;
 				if (_config.auto_play)
 				{
 					AutoPlayer.Enabled = true;
 				}
-				MainThreadDispatcher.ScheduleOnMainThread(ChangeToTitleLoadingScene, _config.reload_delay_sec);
+				MainThreadDispatcher.ScheduleOnMainThread(Slot.SceneTransition, ChangeToTitleLoadingScene, _config.reload_delay_sec);
 			}
 			else if (_config.mode == "restart")
 			{
@@ -549,15 +839,24 @@ public static class DropAnalyzer
 
 	private static void ChangeToTitleLoadingScene()
 	{
+		if (!RerollToggles.Master)
+		{
+			Plugin.WarnBoth("[Reroll] 總開關 OFF — 取消 ChangeToTitleLoadingScene。");
+			_reloadInFlight = false;
+			return;
+		}
 		try
 		{
 			Plugin.LogBoth("[Reroll] Invoking Project.Title.TopScene.ChangeToTitleLoadingScene()...");
 			TopScene.ChangeToTitleLoadingScene();
+			MarkReloadTransitionFired("ChangeToTitleLoadingScene");
 			Plugin.LogBoth("[Reroll] ChangeToTitleLoadingScene() returned — title transition started.");
 			AutoPlayer.SuppressClicksFor(_config.post_reload_grace_sec);
 		}
 		catch (Exception value)
 		{
+			_reloadInFlight = false;
+			_reloadFiredAtMono = -1.0;
 			Plugin.ErrorBoth($"[Reroll] ChangeToTitleLoadingScene failed: {value}");
 			Plugin.WarnBoth("[Reroll] Fallback: restarting process via DMM...");
 			WriteMarker();
@@ -575,13 +874,21 @@ public static class DropAnalyzer
 		_defeatAttempts = 0;
 		_defeatMgrActiveSince = -1f;
 		Plugin.WarnBoth("[Bail] Scheduling ResultDefeat() to leave the battle (QUEST FAILED → exit normally).");
-		MainThreadDispatcher.ScheduleOnMainThread(TriggerExplorationDefeat, 0.3f);
+		MainThreadDispatcher.ScheduleOnMainThread(Slot.ExplorationDefeat, TriggerExplorationDefeat, 0.3f);
 	}
 
 	private static void TriggerExplorationDefeat()
 	{
 		//IL_0011: Unknown result type (might be due to invalid IL or missing references)
 		//IL_001c: Expected O, but got Unknown
+		if (!RerollToggles.Master || !RerollToggles.Exploration)
+		{
+			Plugin.WarnBoth("[Reroll] 探索 reroll 開關 OFF — 取消全滅。");
+			AutoPlayer.RetryChallenge = false;
+			ClearForgePending("exploration toggle off before defeat retry");
+			_explorationInPlaceReroll = false;
+			return;
+		}
 		try
 		{
 			Plugin.LogBoth("[Reroll] TriggerExplorationDefeat: entered — locating manager...");
@@ -596,7 +903,7 @@ public static class DropAnalyzer
 					{
 						Plugin.WarnBoth($"[Reroll] Battle not ready (no active manager) — try #{_defeatAttempts}/{25}, retrying in 1s...");
 					}
-					MainThreadDispatcher.ScheduleOnMainThread(TriggerExplorationDefeat, 1f);
+					MainThreadDispatcher.ScheduleOnMainThread(Slot.ExplorationDefeat, TriggerExplorationDefeat, 1f);
 				}
 				else
 				{
@@ -614,7 +921,7 @@ public static class DropAnalyzer
 			{
 				_defeatAttempts++;
 				Plugin.LogBoth($"[Reroll] Manager active {num:0.0}s/{_config.exploration_defeat_ready_settle_sec:0.0}s settle — waiting for FSM init before querying area (try #{_defeatAttempts})...");
-				MainThreadDispatcher.ScheduleOnMainThread(TriggerExplorationDefeat, 1f);
+				MainThreadDispatcher.ScheduleOnMainThread(Slot.ExplorationDefeat, TriggerExplorationDefeat, 1f);
 				return;
 			}
 			Plugin.LogBoth($"[Reroll] TriggerExplorationDefeat: manager active {num:0.0}s (settled) — querying area...");
@@ -636,7 +943,7 @@ public static class DropAnalyzer
 					{
 						Plugin.WarnBoth($"[Reroll] Manager active but area not ready — try #{_defeatAttempts}/{25}, retrying in 1s...");
 					}
-					MainThreadDispatcher.ScheduleOnMainThread(TriggerExplorationDefeat, 1f);
+					MainThreadDispatcher.ScheduleOnMainThread(Slot.ExplorationDefeat, TriggerExplorationDefeat, 1f);
 				}
 				else
 				{
@@ -710,7 +1017,7 @@ public static class DropAnalyzer
 
 	public static void MarkNetherRollResponse()
 	{
-		_netherRollResponseRt = Time.realtimeSinceStartup;
+		_netherRollResponseRt = (float)MainThreadDispatcher.MonotonicSeconds;
 	}
 
 	private static string DescribeSceneState()
@@ -755,7 +1062,7 @@ public static class DropAnalyzer
 		try
 		{
 			NetherRoute.SetActiveNether(targetNetherId);
-			float value = ((_netherRollResponseRt < 0f) ? (-1f) : (Time.realtimeSinceStartup - _netherRollResponseRt));
+			float value = ((_netherRollResponseRt < 0f) ? (-1f) : ((float)MainThreadDispatcher.MonotonicSeconds - _netherRollResponseRt));
 			Plugin.WarnBoth($"[NRProbe] PRE-transition t={value:0.00}s after roll — {DescribeSceneState()}");
 			Plugin.LogBoth($"[Reroll] Invoking Project.Nether.NetherUtility.TransitionNetherFloorSelectionScene(netherId={targetNetherId})...");
 			NetherUtility.TransitionNetherFloorSelectionScene((NetherType)targetNetherId, false, null);
@@ -779,23 +1086,33 @@ public static class DropAnalyzer
 			Plugin.WarnBoth("[Reroll] NETHER fallback → TITLE reload (" + reason + ") — 復帰 flow will re-land and re-evaluate.");
 			_netherTransitionPending = false;
 			_netherReloadPending = false;
-			ArmLandingGate("Nether fallback title reload: " + reason);
+			ArmReloadLandingGate("Nether fallback title reload: " + reason, 2.0);
 			_explorationInPlaceReroll = false;
 			AutoPlayer.RetryChallenge = false;
 			if (_config.auto_play)
 			{
 				AutoPlayer.Enabled = true;
 			}
-			MainThreadDispatcher.ScheduleOnMainThread(ChangeToTitleLoadingScene, 2f);
+			MainThreadDispatcher.ScheduleOnMainThread(Slot.SceneTransition, ChangeToTitleLoadingScene, 2f);
 		}
 	}
 
 	public static void MoveToNetherFloor(int level, int index)
 	{
-		MainThreadDispatcher.ScheduleOnMainThread(delegate
+		MainThreadDispatcher.ScheduleOnMainThread(Slot.NetherMove, delegate
 		{
 			//IL_0007: Unknown result type (might be due to invalid IL or missing references)
 			//IL_0012: Expected O, but got Unknown
+			if (!RerollToggles.Master || !RerollToggles.AutoPath)
+			{
+				Plugin.WarnBoth($"[NetherMove] toggle OFF — cancelling scheduled floor move L{level} idx{index}.");
+				return;
+			}
+			if (IsSceneTransitionBusy)
+			{
+				Plugin.LogBoth($"[NetherMove] scene transition / landing gate busy — skipping scheduled floor move L{level} idx{index}.");
+				return;
+			}
 			try
 			{
 				SubViewController val = FindNetherSubViewController();
@@ -1366,6 +1683,7 @@ public static class DropAnalyzer
 			ForgeDropItems = string.Join(",", list);
 			ForgeDestroyedEnemies = string.Join(",", list2);
 			ForgePendingClear = true;
+			_forgeArmedAtMono = MainThreadDispatcher.MonotonicSeconds;
 			Plugin.WarnBoth($"[Reroll] FULL-CLEAR FORGE armed: next exploration clear → drop_items={list.Count}, destroyed_enemies={list2.Count} (claim ALL previewed drops; play_time/floor_parts kept genuine).");
 		}
 		catch (Exception ex)

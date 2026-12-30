@@ -30,7 +30,7 @@ $transDir = Join-Path $cacheRoot 'translations'
 $yakuSnapPath = Join-Path $cacheRoot 'yaku_manifest_zh_Hans.json'
 
 Write-Host '============================================================' -ForegroundColor Cyan
-Write-Host '  DotAbyss 1.6.5 - 一键检查并更新 Yaku 本地离线简中翻译' -ForegroundColor Cyan
+Write-Host '  DotAbyss 1.6.9 - 一键检查并更新 Yaku 本地离线简中翻译' -ForegroundColor Cyan
 Write-Host '============================================================' -ForegroundColor Cyan
 Write-Host "当前目录: $gameRoot"
 

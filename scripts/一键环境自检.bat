@@ -56,7 +56,7 @@ function Test-DictKey($dict, [string]$key) {
 }
 
 Write-Host '============================================================' -ForegroundColor Cyan
-Write-Host '  DotAbyss 1.6.8 - MOD 部署环境一键自检工具（只读安全检查）' -ForegroundColor Cyan
+Write-Host '  DotAbyss 1.6.9 - MOD 部署环境一键自检工具（只读安全检查）' -ForegroundColor Cyan
 Write-Host '============================================================' -ForegroundColor Cyan
 Write-Host ("检测目录: {0}" -f $gameRoot)
 Write-Host ''
@@ -118,10 +118,14 @@ if ($missingCore.Count -eq 0 -and $unityLibCount -gt 0) {
 # 3. 双插件本体与旧版冲突残留检查
 $abyssModDll = Join-Path $gameRoot 'BepInEx\plugins\AbyssMod\AbyssMod.dll'
 $abyssSniffDll = Join-Path $gameRoot 'BepInEx\plugins\AbyssSniff\AbyssSniff.dll'
+$utilityDll = Join-Path $gameRoot 'BepInEx\plugins\AbyssMod\Utility.dll'
+$fontFile = Join-Path $gameRoot 'BepInEx\plugins\AbyssMod\fonts\ttcuyuanj'
 $pluginsDir = Join-Path $gameRoot 'BepInEx\plugins'
 $missingPlugins = @()
 if (-not (Test-Path -LiteralPath $abyssModDll)) { $missingPlugins += 'BepInEx\plugins\AbyssMod\AbyssMod.dll' }
 if (-not (Test-Path -LiteralPath $abyssSniffDll)) { $missingPlugins += 'BepInEx\plugins\AbyssSniff\AbyssSniff.dll' }
+if (-not (Test-Path -LiteralPath $utilityDll)) { $missingPlugins += 'BepInEx\plugins\AbyssMod\Utility.dll' }
+if (-not (Test-Path -LiteralPath $fontFile)) { $missingPlugins += 'BepInEx\plugins\AbyssMod\fonts\ttcuyuanj' }
 
 $conflictFiles = @()
 if (Test-Path -LiteralPath $pluginsDir) {
@@ -138,7 +142,7 @@ if (Test-Path -LiteralPath $pluginsDir) {
 }
 
 if ($missingPlugins.Count -gt 0) {
-    Report-Fail '3. 插件本体与冲突残留检查' ('缺少核心插件 DLL: ' + ($missingPlugins -join ', ')) '请检查杀毒软件隔离区并重新解压补齐缺失的插件 DLL。'
+    Report-Fail '3. 插件本体与冲突残留检查' ('缺少核心插件文件: ' + ($missingPlugins -join ', ')) '请检查杀毒软件隔离区，并重新完整解压 MOD 压缩包以补齐缺失的插件文件（含 Utility.dll 与 fonts\ttcuyuanj）。'
 } elseif ($conflictFiles.Count -gt 0) {
     Report-Fail '3. 插件本体与冲突残留检查' ('检测到会导致崩溃冲突的多余/旧版 DLL 或目录: ' + ($conflictFiles -join ', ')) '请先删除 BepInEx\plugins 中上述多余的旧版残留文件（尤其是桥接 DLL 绝不可放入 plugins 目录）。'
 } else {
