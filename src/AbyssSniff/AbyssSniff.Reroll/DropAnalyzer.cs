@@ -29,6 +29,137 @@ namespace AbyssSniff.Reroll;
 
 public static class DropAnalyzer
 {
+	public enum BattleExitReadiness
+	{
+		Ready,
+		DeferPreSpawn,
+		DeferInitializing,
+		AbortTimeout
+	}
+
+	public const double NetherExitPollIntervalSec = 0.25;
+
+	public const double NetherExitPreSpawnWaitSec = 4.5;
+
+	public const double NetherExitPreSpawnMaxWallSec = 10.0;
+
+	public const int NetherExitPreSpawnMinPolls = 10;
+
+	public const double NetherExitMaxInitWaitSec = 30.0;
+
+	public static BattleExitReadiness EvaluateBattleExitReadiness(
+		double elapsedSinceRollSec,
+		bool explorationBattleScenePresent,
+		bool explorationBattleSceneLoaded,
+		bool hasExplorationSceneComponent,
+		bool isIngameInitialized,
+		int mainThreadPollCount = NetherExitPreSpawnMinPolls,
+		double preSpawnWaitSec = NetherExitPreSpawnWaitSec,
+		double maxInitWaitSec = NetherExitMaxInitWaitSec,
+		int preSpawnMinPolls = NetherExitPreSpawnMinPolls,
+		double preSpawnMaxWallSec = NetherExitPreSpawnMaxWallSec)
+	{
+		// 1. 局内场景组件已挂载且 _isIngameInitialized == true（且 Unity Scene 非未加载态）→ 100% 安全可退
+		if (hasExplorationSceneComponent && isIngameInitialized && (!explorationBattleScenePresent || explorationBattleSceneLoaded))
+		{
+			return BattleExitReadiness.Ready;
+		}
+		// 2. ExplorationBattle 场景已在加载中，或 ExplorationScene 组件已挂载但 _isIngameInitialized 仍为 false（半初始化高危期！）
+		if (explorationBattleScenePresent || hasExplorationSceneComponent)
+		{
+			return (elapsedSinceRollSec < maxInitWaitSec)
+				? BattleExitReadiness.DeferInitializing
+				: BattleExitReadiness.AbortTimeout;
+		}
+		// 3. 收到开战响应后场景尚未挂载出 ExplorationBattle：既要求墙钟满 preSpawnWaitSec，又要求主线程至少真实推进过 preSpawnMinPolls 次轮询帧（以 preSpawnMaxWallSec 墙钟封顶防最小化 0 帧死锁）
+		if (elapsedSinceRollSec < preSpawnWaitSec || (mainThreadPollCount < preSpawnMinPolls && elapsedSinceRollSec < preSpawnMaxWallSec))
+		{
+			return BattleExitReadiness.DeferPreSpawn;
+		}
+		// 超过预挂载窗口且主线程已推进足够帧（或达墙钟封顶）仍从未出现 ExplorationBattle，无 EnemySpawner 实例，安全放行
+		return BattleExitReadiness.Ready;
+	}
+
+	private static void ProbeExplorationBattleState(
+		out bool explorationBattleScenePresent,
+		out bool explorationBattleSceneLoaded,
+		out bool hasExplorationSceneComponent,
+		out bool isIngameInitialized)
+	{
+		explorationBattleScenePresent = false;
+		explorationBattleSceneLoaded = false;
+		hasExplorationSceneComponent = false;
+		isIngameInitialized = false;
+		try
+		{
+			int sceneCount = SceneManager.sceneCount;
+			for (int i = 0; i < sceneCount; i++)
+			{
+				Scene sceneAt = SceneManager.GetSceneAt(i);
+				if (string.Equals(sceneAt.name, "ExplorationBattle", StringComparison.Ordinal))
+				{
+					explorationBattleScenePresent = true;
+					if (sceneAt.isLoaded)
+					{
+						explorationBattleSceneLoaded = true;
+					}
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			Plugin.ErrorBoth("[Reroll] ProbeExplorationBattleState(SceneManager) failed: " + ex.Message);
+		}
+		try
+		{
+			Il2CppReferenceArray<Object> val = HookProfiler.Sweep(Il2CppType.Of<Project.Ingame.Exploration.ExplorationScene>());
+			if (val != null)
+			{
+				bool allInit = true;
+				int length = ((Il2CppArrayBase<Object>)(object)val).Length;
+				for (int j = 0; j < length; j++)
+				{
+					Project.Ingame.Exploration.ExplorationScene comp;
+					try
+					{
+						comp = ((Il2CppObjectBase)((Il2CppArrayBase<Object>)(object)val)[j]).TryCast<Project.Ingame.Exploration.ExplorationScene>();
+					}
+					catch
+					{
+						continue;
+					}
+					if ((Object)comp == (Object)null)
+					{
+						continue;
+					}
+					try
+					{
+						GameObject gameObject = ((Component)comp).gameObject;
+						if ((Object)gameObject != (Object)null && gameObject.activeInHierarchy)
+						{
+							hasExplorationSceneComponent = true;
+							if (!comp._isIngameInitialized)
+							{
+								allInit = false;
+							}
+						}
+					}
+					catch
+					{
+					}
+				}
+				if (hasExplorationSceneComponent && allInit)
+				{
+					isIngameInitialized = true;
+				}
+			}
+		}
+		catch (Exception ex2)
+		{
+			Plugin.ErrorBoth("[Reroll] ProbeExplorationBattleState(ExplorationScene) failed: " + ex2.Message);
+		}
+	}
+
 	private static RerollConfig _config;
 
 	private static int _rerollCount;
@@ -764,9 +895,11 @@ public static class DropAnalyzer
 			{
 				float num5 = Math.Max(0f, _config.nether_return_delay_sec);
 				float num6 = Math.Max(num5, _config.reload_delay_sec);
+				double rollStartMono = MainThreadDispatcher.MonotonicSeconds;
+				float postReturnHoldSec = Math.Max(2.0f, num6 - num5);
 				Plugin.WarnBoth($"[Reroll] NETHER_RELOAD: return to floor selection in {num5:0.0}s; hold re-entry for {num6:0.0}s total (attempt #{attemptNo}).");
 				_netherReloadPending = true;
-				_netherReloadPendingSinceMono = MainThreadDispatcher.MonotonicSeconds;
+				_netherReloadPendingSinceMono = rollStartMono;
 				MarkNetherRollResponse();
 				NetherAutoPather.SuppressFor(num6);
 				if (_config.auto_play)
@@ -775,22 +908,14 @@ public static class DropAnalyzer
 				}
 				AutoPlayer.ArmNetherErrorWatch(30f);
 				int lockedNetherId = battleNetherId;
-				double nowTransition = MainThreadDispatcher.MonotonicSeconds;
 				_netherTransitionPending = true;
-				_netherTransitionPendingSinceMono = nowTransition;
+				_netherTransitionPendingSinceMono = rollStartMono;
 				AutoPlayer.SuppressClicksFor(num5 + 1.0f);
 				try
 				{
 					MainThreadDispatcher.ScheduleOnMainThread(Slot.SceneTransition, delegate
 					{
-						if (!RerollToggles.Master)
-						{
-							Plugin.WarnBoth("[Reroll] 總開關在等待期間被關掉 — 取消 nether_reload 過渡。");
-							_netherTransitionPending = false;
-							_netherReloadPending = false;
-							return;
-						}
-						TransitionNetherFloorSelection(lockedNetherId);
+						AttemptNetherReturnWhenReady(lockedNetherId, rollStartMono, postReturnHoldSec, 0, deferLogged: false);
 					}, num5);
 				}
 				catch
@@ -801,6 +926,7 @@ public static class DropAnalyzer
 			}
 			else if (_config.mode == "title_reload")
 			{
+				double rollStartMono = MainThreadDispatcher.MonotonicSeconds;
 				Plugin.WarnBoth($"[Reroll] TITLE_RELOAD: returning to title scene in-process (attempt #{attemptNo})...");
 				ArmReloadLandingGate("title_reload", _config.reload_delay_sec);
 				_explorationInPlaceReroll = false;
@@ -809,7 +935,10 @@ public static class DropAnalyzer
 				{
 					AutoPlayer.Enabled = true;
 				}
-				MainThreadDispatcher.ScheduleOnMainThread(Slot.SceneTransition, ChangeToTitleLoadingScene, _config.reload_delay_sec);
+				MainThreadDispatcher.ScheduleOnMainThread(Slot.SceneTransition, delegate
+				{
+					AttemptTitleReloadWhenReady(rollStartMono, 0, deferLogged: false);
+				}, _config.reload_delay_sec);
 			}
 			else if (_config.mode == "restart")
 			{
@@ -845,6 +974,107 @@ public static class DropAnalyzer
 	private static void ContinueAutoReroll(Task _)
 	{
 		Environment.Exit(0);
+	}
+
+	private static void AttemptNetherReturnWhenReady(int lockedNetherId, double rollStartMono, float postReturnHoldSec, int pollCount, bool deferLogged)
+	{
+		if (!RerollToggles.Master)
+		{
+			Plugin.WarnBoth("[Reroll] 總開關在等待期間被關掉 — 取消 nether_reload 過渡。");
+			_netherTransitionPending = false;
+			_netherReloadPending = false;
+			return;
+		}
+		double nowMono = MainThreadDispatcher.MonotonicSeconds;
+		double elapsed = Math.Max(0.0, nowMono - rollStartMono);
+		ProbeExplorationBattleState(out bool scenePresent, out bool sceneLoaded, out bool hasComp, out bool isIngameInit);
+		BattleExitReadiness readiness = EvaluateBattleExitReadiness(elapsed, scenePresent, sceneLoaded, hasComp, isIngameInit, pollCount);
+		if (readiness == BattleExitReadiness.DeferPreSpawn || readiness == BattleExitReadiness.DeferInitializing)
+		{
+			int nextPollCount = pollCount + 1;
+			bool shouldLog = !deferLogged || (nextPollCount % 8 == 0);
+			if (shouldLog)
+			{
+				Plugin.WarnBoth($"[Reroll] NETHER_RELOAD deferring exit ({readiness}): elapsed={elapsed:0.00}s poll=#{nextPollCount} scenePresent={scenePresent} sceneLoaded={sceneLoaded} hasComp={hasComp} isIngameInit={isIngameInit} — waiting {NetherExitPollIntervalSec:0.00}s for ExplorationScene initialization.");
+			}
+			_netherTransitionPending = true;
+			_netherTransitionPendingSinceMono = nowMono;
+			_netherReloadPendingSinceMono = nowMono;
+			AutoPlayer.SuppressClicksFor((float)(NetherExitPollIntervalSec + 1.0));
+			NetherAutoPather.SuppressFor(postReturnHoldSec + 1.0f);
+			try
+			{
+				MainThreadDispatcher.ScheduleOnMainThread(Slot.SceneTransition, delegate
+				{
+					AttemptNetherReturnWhenReady(lockedNetherId, rollStartMono, postReturnHoldSec, nextPollCount, deferLogged: true);
+				}, (float)NetherExitPollIntervalSec);
+			}
+			catch
+			{
+				_netherTransitionPending = false;
+				throw;
+			}
+			return;
+		}
+		if (readiness == BattleExitReadiness.AbortTimeout)
+		{
+			_netherTransitionPending = false;
+			_netherReloadPending = false;
+			Plugin.ErrorBoth($"[Reroll] NETHER_RELOAD exit readiness TIMEOUT after {elapsed:0.00}s (polls={pollCount}, scenePresent={scenePresent}, sceneLoaded={sceneLoaded}, hasComp={hasComp}, isIngameInit={isIngameInit}) — aborting forced transition so half-initialized EnemySpawner.OnTerminate will not crash IngameServiceLocator.");
+			return;
+		}
+		if (pollCount > 0)
+		{
+			Plugin.WarnBoth($"[Reroll] NETHER_RELOAD battle scene READY after deferring to t={elapsed:0.00}s (polls={pollCount}, scenePresent={scenePresent}, sceneLoaded={sceneLoaded}, hasComp={hasComp}, isIngameInit={isIngameInit}) — safe to return to floor map.");
+		}
+		NetherAutoPather.SuppressFor(postReturnHoldSec);
+		AutoPlayer.SuppressClicksFor(1.0f);
+		TransitionNetherFloorSelection(lockedNetherId);
+	}
+
+	private static void AttemptTitleReloadWhenReady(double rollStartMono, int pollCount, bool deferLogged)
+	{
+		if (!RerollToggles.Master)
+		{
+			Plugin.WarnBoth("[Reroll] 總開關 OFF — 取消 ChangeToTitleLoadingScene。");
+			_reloadInFlight = false;
+			return;
+		}
+		double nowMono = MainThreadDispatcher.MonotonicSeconds;
+		double elapsed = Math.Max(0.0, nowMono - rollStartMono);
+		ProbeExplorationBattleState(out bool scenePresent, out bool sceneLoaded, out bool hasComp, out bool isIngameInit);
+		BattleExitReadiness readiness = EvaluateBattleExitReadiness(elapsed, scenePresent, sceneLoaded, hasComp, isIngameInit, pollCount);
+		if (readiness == BattleExitReadiness.DeferPreSpawn || readiness == BattleExitReadiness.DeferInitializing)
+		{
+			int nextPollCount = pollCount + 1;
+			bool shouldLog = !deferLogged || (nextPollCount % 8 == 0);
+			if (shouldLog)
+			{
+				Plugin.WarnBoth($"[Reroll] TITLE_RELOAD deferring exit ({readiness}): elapsed={elapsed:0.00}s poll=#{nextPollCount} scenePresent={scenePresent} sceneLoaded={sceneLoaded} hasComp={hasComp} isIngameInit={isIngameInit} — waiting {NetherExitPollIntervalSec:0.00}s for ExplorationScene initialization.");
+			}
+			_reloadInFlightSinceMono = nowMono;
+			float grace = _config?.post_reload_grace_sec ?? 2f;
+			AutoPlayer.SuppressClicksFor((float)(NetherExitPollIntervalSec + grace));
+			MainThreadDispatcher.ScheduleOnMainThread(Slot.SceneTransition, delegate
+			{
+				AttemptTitleReloadWhenReady(rollStartMono, nextPollCount, deferLogged: true);
+			}, (float)NetherExitPollIntervalSec);
+			return;
+		}
+		if (readiness == BattleExitReadiness.AbortTimeout)
+		{
+			_reloadInFlight = false;
+			_reloadFiredAtMono = -1.0;
+			_evaluateGateOpen = true;
+			AutoPlayer.WaitingForResume = false;
+			Plugin.ErrorBoth($"[Reroll] TITLE_RELOAD exit readiness TIMEOUT after {elapsed:0.00}s (polls={pollCount}, scenePresent={scenePresent}, sceneLoaded={sceneLoaded}, hasComp={hasComp}, isIngameInit={isIngameInit}) — aborting forced title transition to avoid half-initialized EnemySpawner.OnTerminate crash.");
+			return;
+		}
+		if (pollCount > 0)
+		{
+			Plugin.WarnBoth($"[Reroll] TITLE_RELOAD battle scene READY after deferring to t={elapsed:0.00}s (polls={pollCount}, scenePresent={scenePresent}, sceneLoaded={sceneLoaded}, hasComp={hasComp}, isIngameInit={isIngameInit}) — safe to change to title scene.");
+		}
+		ChangeToTitleLoadingScene();
 	}
 
 	private static void ChangeToTitleLoadingScene()

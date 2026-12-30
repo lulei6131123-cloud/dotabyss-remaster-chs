@@ -1,4 +1,4 @@
-# DotAbyss Remaster v1.6.9（简体中文合并版）
+# DotAbyss Remaster v1.6.9 稳定版（简体中文合并版）
 
 > **普通玩家请直接前往仓库右侧 [Releases](https://github.com/lulei6131123-cloud/dotabyss-remaster-chs/releases) 页面下载最新的 `DotAbyss-Remaster-v1.6.9-CHS.7z` 完整懒人整合包，解压覆盖到游戏根目录即玩，无需下载或编译本仓库源码。**
 
@@ -159,8 +159,9 @@
 
 ## 更新日志
 
-### v1.6.9
+### v1.6.9 稳定版
 
+- **稳定版加固（根治连续 SL / 后台挂机降帧 / 慢加载下偶发「发生错误」空指针崩溃）**：在 `nether_reload` 与主动 `title_reload` 切场前新增只读战斗场景初始化就绪门禁（探测 `ExplorationBattle` 场景加载态与原生 `ExplorationScene._isIngameInitialized` 标志位）；前台流畅帧下满 `2.0` 秒零额外延迟照常秒退，遇到后台失焦降帧、长时间挂机内存回收尖峰或慢速磁盘导致战斗场景尚处于半初始化状态时，自动每 `0.25` 秒顺延等待并同步续期过渡/点击/寻路抑制锁（含 `30` 秒极端卡死安全中止保护），待初始化完成后再安全退回选层地图，彻底消灭 `EnemySpawner.OnTerminate()` 半初始化空指针报错与场景切换锁死；
 - **热修复补丁（修复跨层进战偶发「出现错误」及卡死 `NOW LOADING` 黑幕界面）**：跨层移动时双清上一格弹窗残留的待点按钮倒计时，深渊开战请求发出后即置出击确认在途防连发锁（收到纯楼层结构响应或切场锁接管后无缝释放）；预约回选层图或报错回退标题页切场期间全程硬封锁自动点击（并将点击抑制与报错弹窗监控统一至线程安全单调时钟、补全简中「出现错误」识别），彻底杜绝抢点报错框 `OK` 引发双切场撞车卡死加载黑幕；
 - 修复 `WaitingForResume` 战斗/地图卡死与漏判：新增落地门禁自愈机制（`ConfirmActiveGameplayLanding`）与真实切场触发后稳定期锁（`MarkReloadTransitionFired`），进入深渊选层地图即刻解锁、战斗 HUD 稳定满 3 秒自动兜底开门，并为屏幕中心空点补齐战斗 HUD 与选层地图双重硬守卫；
 - 升级 4 槽独立代数单调调度器与主线程减负：`SceneTransition / Disaster / ExplorationDefeat / NetherMove` 分槽调度互不顶替、总开关/子开关关闭统一作废待执行动作；合并每轮战斗 HUD 探测为单次复用，战斗内体力弹窗文本扫描节流至 2 秒/次，显著提升 SL 重刷切场流畅度；
