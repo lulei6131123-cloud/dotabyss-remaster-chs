@@ -266,6 +266,7 @@ public static class DropAnalyzer
 		_reloadMaxFlightSec = Math.Max(18.0, delaySec + (double)(_config?.post_reload_grace_sec ?? 2f) + 15.0);
 		_sawHudAbsentSinceArm = false;
 		Plugin.WarnBoth($"[Reroll] Reload landing gate ARMED ({source}) — reloadInFlight max {_reloadMaxFlightSec:0.0}s; refuse to open until transition fires + old battle HUD vanishes, nether floor map appears post-fire, or timeout.");
+		AutoPlayer.SuppressClicksFor((float)Math.Max(0.5, delaySec + (double)(_config?.post_reload_grace_sec ?? 2f)));
 	}
 
 	public static void MarkReloadTransitionFired(string source)
@@ -524,6 +525,7 @@ public static class DropAnalyzer
 		}
 		if (flag4 && IsNetherTransitionPendingActive)
 		{
+			AutoPlayer.ClearNetherStartBattleInFlight();
 			Plugin.WarnBoth("[Reroll] Ignoring duplicate NETHER start-battle while floor-selection transition is still pending.");
 			return;
 		}
@@ -776,6 +778,7 @@ public static class DropAnalyzer
 				double nowTransition = MainThreadDispatcher.MonotonicSeconds;
 				_netherTransitionPending = true;
 				_netherTransitionPendingSinceMono = nowTransition;
+				AutoPlayer.SuppressClicksFor(num5 + 1.0f);
 				try
 				{
 					MainThreadDispatcher.ScheduleOnMainThread(Slot.SceneTransition, delegate
@@ -824,6 +827,13 @@ public static class DropAnalyzer
 		catch (Exception value7)
 		{
 			Plugin.ErrorBoth($"[Reroll] Parse error: {value7}");
+		}
+		finally
+		{
+			if (flag4)
+			{
+				AutoPlayer.ClearNetherStartBattleInFlight();
+			}
 		}
 	}
 
@@ -1099,6 +1109,7 @@ public static class DropAnalyzer
 
 	public static void MoveToNetherFloor(int level, int index)
 	{
+		AutoPlayer.ClearPendingCandidate();
 		MainThreadDispatcher.ScheduleOnMainThread(Slot.NetherMove, delegate
 		{
 			//IL_0007: Unknown result type (might be due to invalid IL or missing references)
@@ -1122,6 +1133,7 @@ public static class DropAnalyzer
 				}
 				else
 				{
+					AutoPlayer.ClearPendingCandidate();
 					Plugin.LogBoth($"[NetherMove] Invoking OnFloorClickedEventAsync(L{level}, idx{index}) on live SubViewController...");
 					val.OnFloorClickedEventAsync(level, index);
 					Plugin.LogBoth("[NetherMove] OnFloorClickedEventAsync returned (UniTask started).");

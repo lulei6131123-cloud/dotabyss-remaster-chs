@@ -107,19 +107,23 @@ public class AutoPlayer : MonoBehaviour
 
 	private static float _mainScreenSeenSince = -1f;
 
-	private static float _suppressUntil;
+	private static readonly object _monoStateLock = new object();
+
+	private static double _suppressUntilMono;
+
+	private static double _netherStartBattleInFlightUntilMono;
 
 	private static readonly string[] BattleHudButtonMarkers = new string[1] { "BaseButton_S_Explore_" };
 
-	private static readonly string[] ErrorDialogMarkers = new string[8] { "エラーが発生", "通信エラー", "接続に失敗", "通信に失敗", "发生错误", "通信错误", "通讯错误", "连接失败" };
+	private static readonly string[] ErrorDialogMarkers = new string[9] { "エラーが発生", "通信エラー", "接続に失敗", "通信に失敗", "发生错误", "出现错误", "通信错误", "通讯错误", "连接失败" };
 
-	private static float _netherErrorWatchUntil;
+	private static double _netherErrorWatchUntilMono;
 
-	private static float _lastNetherErrorFallback = -999f;
+	private static double _lastNetherErrorFallbackMono = -999.0;
 
-	private static float _lastErrProbeDump;
+	private static double _lastErrProbeDumpMono = -999.0;
 
-	private static float _okOverBattleSince = -1f;
+	private static double _okOverBattleSinceMono = -1.0;
 
 	private static volatile bool _errorSignaled;
 
@@ -143,7 +147,7 @@ public class AutoPlayer : MonoBehaviour
 
 	private const float ClickGap = 0.6f;
 
-	private static string _pendingKey;
+	private static volatile string _pendingKey;
 
 	private static float _lastDifficultyGuardLog;
 
@@ -234,6 +238,13 @@ public class AutoPlayer : MonoBehaviour
 		_staminaCancelClicked = false;
 		_staminaSeenSinceMono = 0.0;
 		_staminaLastCheckMono = -999.0;
+		lock (_monoStateLock)
+		{
+			_suppressUntilMono = 0.0;
+			_netherErrorWatchUntilMono = 0.0;
+			_netherStartBattleInFlightUntilMono = 0.0;
+		}
+		_okOverBattleSinceMono = -1.0;
 		_pendingKey = null;
 		Plugin.LogBoth("[AutoPlay] transient runtime state reset on master OFF.");
 	}
@@ -303,14 +314,78 @@ public class AutoPlayer : MonoBehaviour
 
 	public static void SuppressClicksFor(float seconds)
 	{
-		try
+		double until = MainThreadDispatcher.MonotonicSeconds + Math.Max(0f, seconds);
+		lock (_monoStateLock)
 		{
-			_suppressUntil = Time.time + seconds;
+			if (until > _suppressUntilMono)
+			{
+				_suppressUntilMono = until;
+			}
 		}
-		catch
-		{
-		}
+		_pendingKey = null;
 		Plugin.LogBoth($"[AutoPlay] Clicks suppressed for {seconds}s (post-reload grace).");
+	}
+
+	public static bool ShouldBlockAutoClicks(double nowMono, double suppressUntilMono, bool isNetherTransitionPending, bool isReloadInFlight)
+	{
+		return nowMono < suppressUntilMono || isNetherTransitionPending || isReloadInFlight;
+	}
+
+	public static void ClearPendingCandidate()
+	{
+		_pendingKey = null;
+	}
+
+	public static void NotifyNetherStartBattleSent(double? nowMonoOverride = null)
+	{
+		double now = nowMonoOverride ?? MainThreadDispatcher.MonotonicSeconds;
+		double until = now + 2.5;
+		lock (_monoStateLock)
+		{
+			if (until > _netherStartBattleInFlightUntilMono)
+			{
+				_netherStartBattleInFlightUntilMono = until;
+			}
+		}
+		_pendingKey = null;
+	}
+
+	public static void ClearNetherStartBattleInFlight()
+	{
+		lock (_monoStateLock)
+		{
+			_netherStartBattleInFlightUntilMono = 0.0;
+		}
+	}
+
+	public static bool IsNetherStartBattleConfirmBlocked(double nowMono, double inFlightUntilMono, string label, string buttonName)
+	{
+		if (nowMono >= inFlightUntilMono)
+		{
+			return false;
+		}
+		string lbl = (label ?? "").Trim();
+		string nm = buttonName ?? "";
+		// 绝不拦截断线重连恢复按钮
+		foreach (string rk in ResumeKeywords)
+		{
+			if (lbl.IndexOf(rk, StringComparison.OrdinalIgnoreCase) >= 0)
+			{
+				return false;
+			}
+		}
+		if (nm.IndexOf("ConfirmParty", StringComparison.OrdinalIgnoreCase) >= 0)
+		{
+			return true;
+		}
+		if (nm.IndexOf("Confirm", StringComparison.OrdinalIgnoreCase) >= 0 || nm.IndexOf("QuestStart", StringComparison.OrdinalIgnoreCase) >= 0)
+		{
+			if (lbl.Length == 0 || lbl.Contains("确定") || lbl.Contains("決定") || lbl.Contains("确认") || lbl.Contains("確認") || lbl.Contains("出击") || lbl.Contains("出撃"))
+			{
+				return true;
+			}
+		}
+		return lbl == "确定" || lbl == "決定" || lbl == "出击" || lbl == "出撃";
 	}
 
 	public AutoPlayer(IntPtr ptr)
@@ -469,7 +544,7 @@ public class AutoPlayer : MonoBehaviour
 			_masterOffLogged = false;
 			Plugin.WarnBoth("[AutoPlay] 總開關 ON — 自動化恢復。");
 		}
-		if (!Enabled || Time.time < _suppressUntil)
+		if (!Enabled)
 		{
 			return;
 		}
@@ -510,6 +585,19 @@ public class AutoPlayer : MonoBehaviour
 			{
 				DropAnalyzer.ConfirmActiveGameplayLanding("live Nether floor map", isNetherFloorMap: true);
 			}
+		}
+		double nowMono = MainThreadDispatcher.MonotonicSeconds;
+		double suppressUntilMono;
+		double netherStartBattleInFlightUntilMono;
+		lock (_monoStateLock)
+		{
+			suppressUntilMono = _suppressUntilMono;
+			netherStartBattleInFlightUntilMono = _netherStartBattleInFlightUntilMono;
+		}
+		if (ShouldBlockAutoClicks(nowMono, suppressUntilMono, DropAnalyzer.IsNetherTransitionPendingActive, DropAnalyzer.IsReloadInFlightActive))
+		{
+			_pendingKey = null;
+			return;
 		}
 		if (HandleNetherErrorDialog(battleHudLive) || HandleStaminaExhausted(battleHudLive) || HandleTimeoutRetry() || NetherBuffPicker.Tick())
 		{
@@ -643,6 +731,16 @@ public class AutoPlayer : MonoBehaviour
 				{
 					if (MatchesAutoTarget(text6, label, text4))
 					{
+						if (IsNetherStartBattleConfirmBlocked(nowMono, netherStartBattleInFlightUntilMono, label, text4))
+						{
+							string blockedKey = text6 + "|" + text4;
+							string currentPending = _pendingKey;
+							if (currentPending == blockedKey || (currentPending != null && currentPending.EndsWith("|" + text4, StringComparison.Ordinal)))
+							{
+								_pendingKey = null;
+							}
+							break;
+						}
 						val2 = val3;
 						text = text6;
 						text2 = label;
@@ -1159,7 +1257,11 @@ public class AutoPlayer : MonoBehaviour
 
 	public static void ArmNetherErrorWatch(float seconds)
 	{
-		_netherErrorWatchUntil = Time.time + seconds;
+		double until = MainThreadDispatcher.MonotonicSeconds + Math.Max(0f, seconds);
+		lock (_monoStateLock)
+		{
+			_netherErrorWatchUntilMono = until;
+		}
 	}
 
 	public static string DescribeSceneState()
@@ -1292,11 +1394,17 @@ public class AutoPlayer : MonoBehaviour
 	{
 		//IL_0043: Unknown result type (might be due to invalid IL or missing references)
 		//IL_004e: Expected O, but got Unknown
-		if (Time.time > _netherErrorWatchUntil)
+		double nowMono = MainThreadDispatcher.MonotonicSeconds;
+		double watchUntilMono;
+		lock (_monoStateLock)
+		{
+			watchUntilMono = _netherErrorWatchUntilMono;
+		}
+		if (nowMono > watchUntilMono)
 		{
 			return false;
 		}
-		if (Time.time - _lastNetherErrorFallback < 60f)
+		if (nowMono - _lastNetherErrorFallbackMono < 60.0)
 		{
 			return false;
 		}
@@ -1315,31 +1423,34 @@ public class AutoPlayer : MonoBehaviour
 		}
 		if (!flag && !flag2)
 		{
-			_okOverBattleSince = -1f;
-			if (Time.time - _lastErrProbeDump >= 5f)
+			_okOverBattleSinceMono = -1.0;
+			if (nowMono - _lastErrProbeDumpMono >= 5.0)
 			{
-				_lastErrProbeDump = Time.time;
+				_lastErrProbeDumpMono = nowMono;
 				DumpShortScreenTexts();
 			}
 			return false;
 		}
 		if (!flag)
 		{
-			if (_okOverBattleSince < 0f)
+			if (_okOverBattleSinceMono < 0.0)
 			{
-				_okOverBattleSince = Time.time;
+				_okOverBattleSinceMono = nowMono;
 				Plugin.WarnBoth("[AutoPlay] OK dialog over a live battle HUD — error signature, confirming for 1.5s. " + DescribeSceneState());
 				DumpShortScreenTexts();
 				return true;
 			}
-			if (Time.time - _okOverBattleSince < 1.5f)
+			if (nowMono - _okOverBattleSinceMono < 1.5)
 			{
 				return true;
 			}
 		}
-		_okOverBattleSince = -1f;
-		_lastNetherErrorFallback = Time.time;
-		_netherErrorWatchUntil = 0f;
+		_okOverBattleSinceMono = -1.0;
+		_lastNetherErrorFallbackMono = nowMono;
+		lock (_monoStateLock)
+		{
+			_netherErrorWatchUntilMono = 0.0;
+		}
 		Plugin.ErrorBoth("[AutoPlay] エラーが発生しました dialog detected inside Nether reroll window — falling back to title reload instead of clicking OK forever.");
 		DropAnalyzer.NetherFallbackTitleReload("エラー dialog detected");
 		return true;

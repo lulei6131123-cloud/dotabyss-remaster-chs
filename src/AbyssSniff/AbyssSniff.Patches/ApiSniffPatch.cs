@@ -44,6 +44,8 @@ public static class ApiSniffPatch
 
 	private static readonly string[] _floorKeywords = new string[9] { "floor_parts", "nether_map_floor", "stage_type", "stage_detail", "quest_id", "hidden", "treasure", "floor_index", "floor_level" };
 
+	private static readonly byte[] StageDetailUtf8Bytes = Encoding.UTF8.GetBytes("stage_detail");
+
 	public static void Initialize()
 	{
 		//IL_0005: Unknown result type (might be due to invalid IL or missing references)
@@ -153,6 +155,10 @@ public static class ApiSniffPatch
 			if (NetherRoute.LooksLikeNetherMap(array))
 			{
 				NetherRoute.OnResponse(array);
+				if (array.AsSpan().IndexOf(StageDetailUtf8Bytes) < 0)
+				{
+					AutoPlayer.ClearNetherStartBattleInFlight();
+				}
 			}
 		}
 		catch (Exception ex)
@@ -1145,6 +1151,7 @@ public static class ApiSniffPatch
 						netherId = parsedNetherId;
 					}
 					NetherRoute.NoteStartBattle(int.Parse(match.Groups[1].Value), int.Parse(match2.Groups[1].Value), netherId);
+					AutoPlayer.NotifyNetherStartBattleSent();
 				}
 			}
 		}
